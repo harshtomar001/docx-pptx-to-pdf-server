@@ -7,7 +7,20 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOpenApi();
 builder.Services.AddControllers();
-builder.Services.AddScoped<IConversionService, LibreOfficeConversionService>();
+builder.Services.AddHttpClient<IConversionService, GotenbergConversionService>(client =>
+{
+    string? baseUrl = builder.Configuration["Gotenberg:BaseUrl"];
+
+    if (string.IsNullOrWhiteSpace(baseUrl))
+    {
+        throw new InvalidOperationException(
+            "Gotenberg:BaseUrl configuration is missing."
+        );
+    }
+
+    client.BaseAddress = new Uri(baseUrl);
+    client.Timeout = TimeSpan.FromMinutes(5);
+});
 
 builder.WebHost.ConfigureKestrel(options =>
 {

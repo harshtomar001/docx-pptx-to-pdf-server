@@ -1,0 +1,32 @@
+﻿# Git
+.git
+.gitignore
+
+# IDE
+.idea/
+.vs/
+.vscode/
+
+# Build artifacts
+bin/
+obj/
+[Bb]uild/
+[Dd]ebug/
+[Rr]elease/
+
+# Test artifacts
+TestResults/
+
+# User-specific files
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Temporary files
+*.tmp
+*.log
+
+# Local environment configuration
+.env
+.env.*

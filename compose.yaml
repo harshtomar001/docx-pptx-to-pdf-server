@@ -1,0 +1,31 @@
+﻿services:
+
+  # ==========================================
+  # ASP.NET CORE API
+  # ==========================================
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    ports:
+      - "5291:8080"
+
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_HTTP_PORTS: 8080
+      Gotenberg__BaseUrl: http://gotenberg:3000
+
+    depends_on:
+      - gotenberg
+
+    restart: unless-stopped
+
+
+  # ==========================================
+  # GOTENBERG DOCUMENT CONVERSION ENGINE
+  # ==========================================
+  gotenberg:
+    image: gotenberg/gotenberg:9-libreoffice
+
+    restart: unless-stopped
