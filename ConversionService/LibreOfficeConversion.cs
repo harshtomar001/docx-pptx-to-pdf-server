@@ -1,6 +1,7 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
+namespace PdfStudioApi.ConversionService;
 
-public class LibreOfficeConversionService
+public class LibreOfficeConversionService : IConversionService
 {
     public async Task<string> ConvertPptxToPdfAsync(string inputPath)
     {

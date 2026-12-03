@@ -1,21 +1,27 @@
-using Microsoft.AspNetCore.Mvc;
-
+﻿using Microsoft.AspNetCore.Mvc;
+using PdfStudioApi.ConversionService;
 
 namespace PdfStudioApi.Controllers
 {
     [ApiController]
     [Route("[controller]")]
-
     public class PDFStudioController : ControllerBase
     {
+        private readonly IConversionService _conversionService;
+
+        public PDFStudioController(IConversionService conversionService)
+        {
+            _conversionService = conversionService;
+        }
 
         [HttpGet("hello")]
         public IActionResult Hello()
         {
             return Ok("API is running");
         }
+
         private static readonly SemaphoreSlim _conversionLock = new SemaphoreSlim(1, 1);
-    
+
         [RequestSizeLimit(600 * 1024 * 1024)]
         [RequestFormLimits(MultipartBodyLengthLimit = 600 * 1024 * 1024)]
         [HttpPost("pptx-to-pdf")]
@@ -42,8 +48,6 @@ namespace PdfStudioApi.Controllers
                 await file.CopyToAsync(stream);
             }
 
-            var service = new LibreOfficeConversionService();
-
             string outputPath;
             await _conversionLock.WaitAsync();
 
@@ -51,10 +55,9 @@ namespace PdfStudioApi.Controllers
             {
                 Console.WriteLine("LibreOffice is called");
 
-                outputPath = await service.ConvertPptxToPdfAsync(inputPath);
+                outputPath = await _conversionService.ConvertPptxToPdfAsync(inputPath);
 
                 Console.WriteLine("LibreOffice is finished");
-                // Console.WriteLine(outputPath);
             }
             catch (Exception ex)
             {
@@ -95,23 +98,12 @@ namespace PdfStudioApi.Controllers
             );
         }
 
-
-
-
         [RequestSizeLimit(600 * 1024 * 1024)]
         [RequestFormLimits(MultipartBodyLengthLimit = 600 * 1024 * 1024)]
         [HttpPost("docx-to-pdf")]
-        public async  Task<IActionResult> ConvertDocxToPdf(IFormFile file)
+        public async Task<IActionResult> ConvertDocxToPdf(IFormFile file)
         {
-
-
-
-           return Ok("success"); 
+            return Ok("success");
         }
-
-
-    
     }
-
-
 }

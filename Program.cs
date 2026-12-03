@@ -1,3 +1,4 @@
+﻿using PdfStudioApi.ConversionService;
 using Microsoft.AspNetCore.Http.Features;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -6,6 +7,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOpenApi();
 builder.Services.AddControllers();
+builder.Services.AddScoped<IConversionService, LibreOfficeConversionService>();
 
 builder.WebHost.ConfigureKestrel(options =>
 {
