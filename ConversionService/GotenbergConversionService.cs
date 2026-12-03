@@ -1,152 +1,209 @@
-﻿using System.Net.Http.Headers;
+﻿using System.Diagnostics;
+using System.Net.Http.Headers;
 using System.Text;
 
 namespace PdfStudioApi.ConversionService;
 
-public class GotenbergConversionService:IConversionService
+public class GotenbergConversionService : IConversionService
 {
     private readonly HttpClient _httpClient;
-    
-    public GotenbergConversionService(HttpClient httpClient)
-{
-    _httpClient = httpClient;
-}
+    private readonly ILogger<GotenbergConversionService> _logger;
 
-public async Task<string> ConvertPptxToPdfAsync(string inputPath)
-{
-    if (!File.Exists(inputPath))
+    public GotenbergConversionService(
+        HttpClient httpClient,
+        ILogger<GotenbergConversionService> logger)
     {
-        throw new FileNotFoundException(
-            "Input presentation file was not found.",
-            inputPath
-        );
+        _httpClient = httpClient;
+        _logger = logger;
     }
 
-    string extension = Path.GetExtension(inputPath).ToLowerInvariant();
-
-    string contentType = extension switch
+    public async Task<string> ConvertPptxToPdfAsync(string inputPath)
     {
-        ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        ".ppt" => "application/vnd.ms-powerpoint",
-        _ => throw new NotSupportedException(
-            "Only PPT and PPTX files are supported."
-        )
-    };
-
-    string outputFolder = Path.GetFullPath("convertedPDF");
-
-    Directory.CreateDirectory(outputFolder);
-
-    string fileName = Path.GetFileNameWithoutExtension(inputPath);
-
-    string outputPdfPath = Path.Combine(
-        outputFolder,
-        fileName + ".pdf"
-    );
-
-    try
-    {
-        using var inputStream = new FileStream(
-            inputPath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read
-        );
-
-        using var fileContent = new StreamContent(inputStream);
-
-        fileContent.Headers.ContentType =
-            
-            new MediaTypeHeaderValue(contentType);
-
-        using var multipartContent = new MultipartFormDataContent();
-
-        multipartContent.Add(
-            fileContent,
-            "files",
-            Path.GetFileName(inputPath)
-        );
-
-        using var response = await _httpClient.PostAsync(
-            "/forms/libreoffice/convert",
-            multipartContent
-        );
-
-        if (!response.IsSuccessStatusCode)
+        if (!File.Exists(inputPath))
         {
-            string errorResponse =
-                await response.Content.ReadAsStringAsync();
-
-            throw new HttpRequestException(
-                $"Gotenberg conversion failed. " +
-                $"HTTP Status: {(int)response.StatusCode}. " +
-                $"Details: {errorResponse}",
-                null,
-                response.StatusCode
+            throw new FileNotFoundException(
+                "Input presentation file was not found.",
+                inputPath
             );
         }
 
-        string? responseContentType =
-            response.Content.Headers.ContentType?.MediaType;
+        string extension = Path.GetExtension(inputPath).ToLowerInvariant();
 
-        if (!string.Equals(
-                responseContentType,
-                "application/pdf",
-                StringComparison.OrdinalIgnoreCase))
+        string contentType = extension switch
         {
-            throw new InvalidOperationException(
-                "Gotenberg returned an unexpected response format."
+            ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ".ppt" => "application/vnd.ms-powerpoint",
+            _ => throw new NotSupportedException(
+                "Only PPT and PPTX files are supported."
+            )
+        };
+
+        long inputSizeBytes = new FileInfo(inputPath).Length;
+        string requestId = Activity.Current?.TraceId.ToString() ?? "unavailable";
+
+        string outputFolder = Path.GetFullPath("convertedPDF");
+
+        Directory.CreateDirectory(outputFolder);
+
+        string fileName = Path.GetFileNameWithoutExtension(inputPath);
+
+        string outputPdfPath = Path.Combine(
+            outputFolder,
+            fileName + ".pdf"
+        );
+
+        var stopwatch = Stopwatch.StartNew();
+
+        _logger.LogInformation(
+            "Gotenberg conversion started. RequestId: {RequestId}, FileSizeBytes: {FileSizeBytes}, Extension: {Extension}",
+            requestId,
+            inputSizeBytes,
+            extension
+        );
+
+        try
+        {
+            using var inputStream = new FileStream(
+                inputPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read
             );
-        }
 
-        await using (var outputStream = new FileStream(
-            outputPdfPath,
-            FileMode.Create,
-            FileAccess.ReadWrite,
-            FileShare.None))
-        {
-            await response.Content.CopyToAsync(outputStream);
+            using var fileContent = new StreamContent(inputStream);
 
-            await outputStream.FlushAsync();
+            fileContent.Headers.ContentType =
+                new MediaTypeHeaderValue(contentType);
 
-            if (outputStream.Length < 5)
+            using var multipartContent = new MultipartFormDataContent();
+
+            multipartContent.Add(
+                fileContent,
+                "files",
+                Path.GetFileName(inputPath)
+            );
+
+            using var response = await _httpClient.PostAsync(
+                "/forms/libreoffice/convert",
+                multipartContent
+            );
+
+            _logger.LogInformation(
+                "Gotenberg response received. RequestId: {RequestId}, HttpStatusCode: {HttpStatusCode}",
+                requestId,
+                (int)response.StatusCode
+            );
+
+            if (!response.IsSuccessStatusCode)
             {
-                throw new InvalidOperationException(
-                    "Gotenberg returned an invalid PDF file."
+                string errorResponse =
+                    await response.Content.ReadAsStringAsync();
+
+                _logger.LogWarning(
+                    "Gotenberg returned an unsuccessful response. RequestId: {RequestId}, HttpStatusCode: {HttpStatusCode}",
+                    requestId,
+                    (int)response.StatusCode
+                );
+
+                throw new HttpRequestException(
+                    $"Gotenberg conversion failed. " +
+                    $"HTTP Status: {(int)response.StatusCode}. " +
+                    $"Details: {errorResponse}",
+                    null,
+                    response.StatusCode
                 );
             }
 
-            outputStream.Position = 0;
+            string? responseContentType =
+                response.Content.Headers.ContentType?.MediaType;
 
-            byte[] signature = new byte[5];
-
-            await outputStream.ReadExactlyAsync(signature);
-            
-            string header = Encoding.ASCII.GetString(signature);
-
-            if (header != "%PDF-")
+            if (!string.Equals(
+                    responseContentType,
+                    "application/pdf",
+                    StringComparison.OrdinalIgnoreCase))
             {
+                _logger.LogWarning(
+                    "Gotenberg returned an unexpected content type. RequestId: {RequestId}, ContentType: {ContentType}",
+                    requestId,
+                    responseContentType
+                );
+
                 throw new InvalidOperationException(
-                    "The generated file does not have a valid PDF signature."
+                    "Gotenberg returned an unexpected response format."
                 );
             }
-        }
 
-        return outputPdfPath;
-    }
-    catch
-    {
-        if (File.Exists(outputPdfPath))
+            await using (var outputStream = new FileStream(
+                             outputPdfPath,
+                             FileMode.Create,
+                             FileAccess.ReadWrite,
+                             FileShare.None))
+            {
+                await response.Content.CopyToAsync(outputStream);
+
+                await outputStream.FlushAsync();
+
+                if (outputStream.Length < 5)
+                {
+                    throw new InvalidOperationException(
+                        "Gotenberg returned an invalid PDF file."
+                    );
+                }
+
+                outputStream.Position = 0;
+
+                byte[] signature = new byte[5];
+
+                await outputStream.ReadExactlyAsync(signature);
+
+                string header = Encoding.ASCII.GetString(signature);
+
+                if (header != "%PDF-")
+                {
+                    throw new InvalidOperationException(
+                        "The generated file does not have a valid PDF signature."
+                    );
+                }
+            }
+
+            stopwatch.Stop();
+
+            long outputSizeBytes = new FileInfo(outputPdfPath).Length;
+
+            _logger.LogInformation(
+                "Gotenberg conversion completed successfully. RequestId: {RequestId}, DurationMs: {DurationMs}, InputSizeBytes: {InputSizeBytes}, OutputSizeBytes: {OutputSizeBytes}",
+                requestId,
+                stopwatch.ElapsedMilliseconds,
+                inputSizeBytes,
+                outputSizeBytes
+            );
+
+            return outputPdfPath;
+        }
+        catch
         {
-            File.Delete(outputPdfPath);
+            stopwatch.Stop();
+
+            try
+            {
+                if (File.Exists(outputPdfPath))
+                {
+                    File.Delete(outputPdfPath);
+                }
+            }
+            catch (Exception cleanupException)
+            {
+                _logger.LogWarning(
+                    cleanupException,
+                    "Failed to clean up partial PDF output. RequestId: {RequestId}",
+                    requestId
+                );
+            }
+
+            throw;
         }
 
-        throw;
     }
 }
 
-    
-    
-    
-}
 

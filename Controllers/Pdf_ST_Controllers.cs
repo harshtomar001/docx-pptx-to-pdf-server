@@ -1,5 +1,7 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using PdfStudioApi.ConversionService;
+using System.Diagnostics;
+
 
 namespace PdfStudioApi.Controllers
 {
@@ -8,10 +10,13 @@ namespace PdfStudioApi.Controllers
     public class PDFStudioController : ControllerBase
     {
         private readonly IConversionService _conversionService;
+        private readonly ILogger<PDFStudioController> _logger;
 
-        public PDFStudioController(IConversionService conversionService)
+        public PDFStudioController(IConversionService conversionService,
+            ILogger<PDFStudioController> logger)
         {
             _conversionService = conversionService;
+            _logger = logger;
         }
 
         [HttpGet("hello")]
@@ -49,19 +54,38 @@ namespace PdfStudioApi.Controllers
             }
 
             string outputPath;
+            var stopwatch = Stopwatch.StartNew();
             await _conversionLock.WaitAsync();
 
             try
             {
-                Console.WriteLine("LibreOffice is called");
+                _logger.LogInformation(
+                    "Document conversion started. RequestId: {RequestId}, FileSizeBytes: {FileSizeBytes}, Extension: {Extension}",
+                    HttpContext.TraceIdentifier,
+                    file.Length,
+                    extension
+                );
 
                 outputPath = await _conversionService.ConvertPptxToPdfAsync(inputPath);
+                
+                stopwatch.Stop();
 
-                Console.WriteLine("LibreOffice is finished");
+                _logger.LogInformation(
+                    "Document conversion completed. RequestId: {RequestId}, DurationMs: {DurationMs}",
+                    HttpContext.TraceIdentifier,
+                    stopwatch.ElapsedMilliseconds
+                );
+                
             }
             catch (Exception ex)
             {
-                Console.WriteLine(ex.Message);
+                _logger.LogError(
+                    ex,
+                    "Document conversion failed. RequestId: {RequestId}, FileSizeBytes: {FileSizeBytes}, Extension: {Extension}",
+                    HttpContext.TraceIdentifier,
+                    file.Length,
+                    extension
+                );
 
                 if (System.IO.File.Exists(inputPath))
                     System.IO.File.Delete(inputPath);
@@ -85,7 +109,11 @@ namespace PdfStudioApi.Controllers
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine(ex.Message);
+                    _logger.LogWarning(
+                        ex,
+                        "Temporary file cleanup failed. RequestId: {RequestId}",
+                        HttpContext.TraceIdentifier
+                    );
                 }
 
                 return Task.CompletedTask;
