@@ -1,0 +1,34 @@
+﻿# .NET build output
+bin/
+obj/
+
+# IDE metadata
+.idea/
+.vs/
+.vscode/
+
+# Temporary uploads and generated files
+uploadPPT/*
+uploadDOC/*
+convertedPDF/*
+
+# Keep directory structure if needed
+!uploadPPT/.gitkeep
+!uploadDOC/.gitkeep
+!convertedPDF/.gitkeep
+
+# User-specific files
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+secrets.json
