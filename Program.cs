@@ -7,6 +7,8 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOpenApi();
 builder.Services.AddControllers();
+builder.Services.AddProblemDetails();
+
 builder.Services.AddHttpClient<IConversionService, GotenbergConversionService>(client =>
 {
     string? baseUrl = builder.Configuration["Gotenberg:BaseUrl"];
@@ -36,6 +38,43 @@ builder.Services.Configure<FormOptions>(options =>
 
 
 var app = builder.Build();
+
+app.UseExceptionHandler(exceptionApp =>
+{
+    exceptionApp.Run(async context =>
+    {
+        var exceptionFeature =
+            context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>();
+
+        var logger = context.RequestServices
+            .GetRequiredService<ILogger<Program>>();
+
+        var traceId = System.Diagnostics.Activity.Current?.TraceId.ToString()
+                      ?? context.TraceIdentifier;
+
+        if (exceptionFeature?.Error is Exception exception)
+        {
+            logger.LogError(
+                exception,
+                "Unhandled exception occurred. RequestId: {RequestId}, Path: {Path}",
+                traceId,
+                context.Request.Path
+            );
+        }
+
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+
+        await Results.Problem(
+            statusCode: StatusCodes.Status500InternalServerError,
+            title: "An unexpected server error occurred.",
+            detail: "The request could not be completed. Please try again later.",
+            extensions: new Dictionary<string, object?>
+            {
+                ["traceId"] = traceId
+            }
+        ).ExecuteAsync(context);
+    });
+});
 
 app.MapControllers();
 
