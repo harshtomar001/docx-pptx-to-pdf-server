@@ -1,11 +1,20 @@
 ﻿using System.Diagnostics;
+using PdfStudioApi.Configuration;
+
 namespace PdfStudioApi.ConversionService;
 
 public class LibreOfficeConversionService : IConversionService
 {
+    private readonly StoragePaths _storagePaths;
+
+    public LibreOfficeConversionService(StoragePaths storagePaths)
+    {
+        _storagePaths = storagePaths;
+    }
+
     public async Task<string> ConvertPptxToPdfAsync(string inputPath)
     {
-        string outputFolder = Path.GetFullPath("convertedPDF");
+        string outputFolder = _storagePaths.ConvertedDirectory;
         Directory.CreateDirectory(outputFolder);
 
         inputPath = Path.GetFullPath(inputPath);

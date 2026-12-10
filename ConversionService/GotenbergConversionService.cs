@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text;
+using PdfStudioApi.Configuration;
 
 namespace PdfStudioApi.ConversionService;
 
@@ -8,13 +9,16 @@ public class GotenbergConversionService : IConversionService
 {
     private readonly HttpClient _httpClient;
     private readonly ILogger<GotenbergConversionService> _logger;
+    private readonly StoragePaths _storagePaths;
 
     public GotenbergConversionService(
         HttpClient httpClient,
-        ILogger<GotenbergConversionService> logger)
+        ILogger<GotenbergConversionService> logger,
+        StoragePaths storagePaths)
     {
         _httpClient = httpClient;
         _logger = logger;
+        _storagePaths =  storagePaths;
     }
 
     public async Task<string> ConvertPptxToPdfAsync(string inputPath)
@@ -41,14 +45,10 @@ public class GotenbergConversionService : IConversionService
         long inputSizeBytes = new FileInfo(inputPath).Length;
         string requestId = Activity.Current?.TraceId.ToString() ?? "unavailable";
 
-        string outputFolder = Path.GetFullPath("convertedPDF");
-
-        Directory.CreateDirectory(outputFolder);
-
         string fileName = Path.GetFileNameWithoutExtension(inputPath);
 
         string outputPdfPath = Path.Combine(
-            outputFolder,
+            _storagePaths.ConvertedDirectory,
             fileName + ".pdf"
         );
 

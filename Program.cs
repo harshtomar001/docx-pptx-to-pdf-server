@@ -1,5 +1,7 @@
 ﻿using PdfStudioApi.ConversionService;
 using Microsoft.AspNetCore.Http.Features;
+using PdfStudioApi.Validation;
+using PdfStudioApi.Configuration;
 
 var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
@@ -8,6 +10,31 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
 builder.Services.AddControllers();
 builder.Services.AddProblemDetails();
+
+var uploadLimits = builder.Configuration
+    .GetSection(UploadLimitsOptions.SectionName)
+    .Get<UploadLimitsOptions>() ?? new UploadLimitsOptions();
+
+uploadLimits.Validate();
+
+builder.Services.AddSingleton(uploadLimits);
+
+var storageOptions = builder.Configuration
+    .GetSection(StorageOptions.SectionName)
+    .Get<StorageOptions>() ?? new StorageOptions();
+
+storageOptions.Validate();
+
+var storagePaths = new StoragePaths(
+    storageOptions,
+    builder.Environment.ContentRootPath
+);
+
+storagePaths.EnsureDirectoriesExist();
+
+builder.Services.AddSingleton(storageOptions);
+builder.Services.AddSingleton(storagePaths);
+
 
 builder.Services.AddHttpClient<IConversionService, GotenbergConversionService>(client =>
 {
@@ -23,19 +50,21 @@ builder.Services.AddHttpClient<IConversionService, GotenbergConversionService>(c
     client.BaseAddress = new Uri(baseUrl);
     client.Timeout = TimeSpan.FromMinutes(5);
 });
-
+builder.Services.AddSingleton<PresentationFileValidator>();
 builder.WebHost.ConfigureKestrel(options =>
 {
-    options.Limits.MaxRequestBodySize = 600 * 1024 * 1024;
+    options.Limits.MaxRequestBodySize =
+        uploadLimits.MaxRequestBodySizeBytes;
+
     options.Limits.KeepAliveTimeout = TimeSpan.FromMinutes(30);
     options.Limits.RequestHeadersTimeout = TimeSpan.FromMinutes(10);
 });
 
 builder.Services.Configure<FormOptions>(options =>
 {
-    options.MultipartBodyLengthLimit = 600L * 1024 * 1024;
+    options.MultipartBodyLengthLimit =
+        uploadLimits.MaxRequestBodySizeBytes;
 });
-
 
 var app = builder.Build();
 

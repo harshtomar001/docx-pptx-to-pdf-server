@@ -12,9 +12,14 @@
       - "5291:8080"
 
     environment:
+      UploadLimits__MaxRequestBodySizeBytes: ${UPLOAD_MAX_REQUEST_BODY_SIZE_BYTES:-629145600}
+      Storage__UploadDirectory: ${STORAGE_UPLOAD_DIRECTORY:-uploadPPT}
+      Storage__ConvertedDirectory: ${STORAGE_CONVERTED_DIRECTORY:-convertedPDF}
+      Storage__DocumentUploadDirectory: ${STORAGE_DOCUMENT_UPLOAD_DIRECTORY:-uploadDOC}
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_HTTP_PORTS: 8080
       Gotenberg__BaseUrl: http://gotenberg:3000
+
 
     depends_on:
       - gotenberg
