@@ -14,7 +14,8 @@ obj/
 [Dd]ebug/
 [Rr]elease/
 
-# Test artifacts
+# Test artifacts and test project
+Tests/
 TestResults/
 
 # User-specific files
@@ -30,3 +31,14 @@ TestResults/
 # Local environment configuration
 .env
 .env.*
+
+# Development configuration
+appsettings.Development.json
+
+# Generated documents and uploads
+uploadPPT/
+uploadDOC/
+convertedPDF/
+
+# Development HTTP request files
+PdfStudioApi.http

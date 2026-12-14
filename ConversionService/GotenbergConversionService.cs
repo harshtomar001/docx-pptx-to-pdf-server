@@ -18,11 +18,15 @@ public class GotenbergConversionService : IConversionService
     {
         _httpClient = httpClient;
         _logger = logger;
-        _storagePaths =  storagePaths;
+        _storagePaths = storagePaths;
     }
 
-    public async Task<string> ConvertPptxToPdfAsync(string inputPath)
+    public async Task<string> ConvertPptxToPdfAsync(
+        string inputPath,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (!File.Exists(inputPath))
         {
             throw new FileNotFoundException(
@@ -67,7 +71,9 @@ public class GotenbergConversionService : IConversionService
                 inputPath,
                 FileMode.Open,
                 FileAccess.Read,
-                FileShare.Read
+                FileShare.Read,
+                81920,
+                FileOptions.Asynchronous
             );
 
             using var fileContent = new StreamContent(inputStream);
@@ -83,9 +89,18 @@ public class GotenbergConversionService : IConversionService
                 Path.GetFileName(inputPath)
             );
 
-            using var response = await _httpClient.PostAsync(
-                "/forms/libreoffice/convert",
-                multipartContent
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                "/forms/libreoffice/convert"
+            )
+            {
+                Content = multipartContent
+            };
+
+            using var response = await _httpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken
             );
 
             _logger.LogInformation(
@@ -97,7 +112,7 @@ public class GotenbergConversionService : IConversionService
             if (!response.IsSuccessStatusCode)
             {
                 string errorResponse =
-                    await response.Content.ReadAsStringAsync();
+                    await response.Content.ReadAsStringAsync(cancellationToken);
 
                 _logger.LogWarning(
                     "Gotenberg returned an unsuccessful response. RequestId: {RequestId}, HttpStatusCode: {HttpStatusCode}",
@@ -133,15 +148,24 @@ public class GotenbergConversionService : IConversionService
                 );
             }
 
+            await using var responseStream =
+                await response.Content.ReadAsStreamAsync(cancellationToken);
+
             await using (var outputStream = new FileStream(
                              outputPdfPath,
                              FileMode.Create,
                              FileAccess.ReadWrite,
-                             FileShare.None))
+                             FileShare.None,
+                             81920,
+                             FileOptions.Asynchronous))
             {
-                await response.Content.CopyToAsync(outputStream);
+                await responseStream.CopyToAsync(
+                    outputStream,
+                    81920,
+                    cancellationToken
+                );
 
-                await outputStream.FlushAsync();
+                await outputStream.FlushAsync(cancellationToken);
 
                 if (outputStream.Length < 5)
                 {
@@ -154,7 +178,10 @@ public class GotenbergConversionService : IConversionService
 
                 byte[] signature = new byte[5];
 
-                await outputStream.ReadExactlyAsync(signature);
+                await outputStream.ReadExactlyAsync(
+                    signature,
+                    cancellationToken
+                );
 
                 string header = Encoding.ASCII.GetString(signature);
 
@@ -202,8 +229,5 @@ public class GotenbergConversionService : IConversionService
 
             throw;
         }
-
     }
 }
-
-

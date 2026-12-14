@@ -12,17 +12,22 @@ public class LibreOfficeConversionService : IConversionService
         _storagePaths = storagePaths;
     }
 
-    public async Task<string> ConvertPptxToPdfAsync(string inputPath)
+    public async Task<string> ConvertPptxToPdfAsync(
+        string inputPath,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         string outputFolder = _storagePaths.ConvertedDirectory;
         Directory.CreateDirectory(outputFolder);
 
         inputPath = Path.GetFullPath(inputPath);
 
-        var process = new Process();
+        using var process = new Process();
 
         process.StartInfo.FileName =
-    @"C:\Program Files\LibreOffice\program\soffice.com";
+            @"C:\Program Files\LibreOffice\program\soffice.com";
+
         process.StartInfo.Arguments =
             $"--headless --nologo --nofirststartwizard " +
             $"--convert-to pdf " +
@@ -36,17 +41,41 @@ public class LibreOfficeConversionService : IConversionService
 
         process.Start();
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var timeoutCts =
+            new CancellationTokenSource(TimeSpan.FromMinutes(3));
+
+        using var linkedCts =
+            CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                timeoutCts.Token
+            );
 
         try
         {
-            await process.WaitForExitAsync(cts.Token);
+            await process.WaitForExitAsync(linkedCts.Token);
         }
         catch (OperationCanceledException)
         {
-            try { process.Kill(true); } catch { }
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                }
+            }
+            catch
+            {
+                // Process may already have exited.
+            }
 
-            throw new Exception("LibreOffice timeout. Conversion took too long.");
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            throw new TimeoutException(
+                "LibreOffice timeout. Conversion took too long."
+            );
         }
 
         string outputText = await process.StandardOutput.ReadToEndAsync();

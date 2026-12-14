@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Http.Features;
 using PdfStudioApi.Validation;
 using PdfStudioApi.Configuration;
+using PdfStudioApi.Storage;
 
 var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
@@ -34,7 +35,7 @@ storagePaths.EnsureDirectoriesExist();
 
 builder.Services.AddSingleton(storageOptions);
 builder.Services.AddSingleton(storagePaths);
-
+builder.Services.AddSingleton<ActiveFileRegistry>();
 
 builder.Services.AddHttpClient<IConversionService, GotenbergConversionService>(client =>
 {

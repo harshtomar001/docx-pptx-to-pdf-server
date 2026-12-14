@@ -2,5 +2,5 @@
 
 public interface IConversionService
 {
-    Task<string> ConvertPptxToPdfAsync(string inputPath);
+    Task<string> ConvertPptxToPdfAsync(string inputPath, CancellationToken cancellationToken);
 }

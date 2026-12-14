@@ -10,6 +10,12 @@ public sealed class StorageOptions
 
     public string DocumentUploadDirectory { get; set; } = "uploadDOC";
 
+    public bool CleanupEnabled { get; set; } = true;
+
+    public int CleanupIntervalMinutes { get; set; } = 15;
+
+    public int MinimumFileAgeHours { get; set; } = 2;
+
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(UploadDirectory))
@@ -32,5 +38,13 @@ public sealed class StorageOptions
                 "Storage:DocumentUploadDirectory cannot be empty."
             );
         }
+        if (CleanupIntervalMinutes <= 0)
+            throw new InvalidOperationException(
+                "Storage:CleanupIntervalMinutes must be greater than zero.");
+
+        if (MinimumFileAgeHours <= 0)
+            throw new InvalidOperationException(
+                "Storage:MinimumFileAgeHours must be greater than zero.");
+
     }
 }
