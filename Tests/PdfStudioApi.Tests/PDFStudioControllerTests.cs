@@ -16,8 +16,21 @@ using PdfStudioApi.Storage;
 
 
 [Collection("Controller tests")]
-public sealed class PDFStudioControllerTests
+public sealed class PDFStudioControllerTests:  IDisposable
 {
+    private readonly string _rootDirectory = Path.Combine(
+        Path.GetTempPath(),
+        $"PDFStudioControllerTests_{Guid.NewGuid():N}");
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_rootDirectory))
+        {
+            Directory.Delete(_rootDirectory, recursive: true);
+        }
+    }
+
+
     [Fact]
     public async Task EmptyUpload_ReturnsBadRequest()
     {
@@ -104,6 +117,14 @@ public sealed class PDFStudioControllerTests
 
         Assert.True(File.Exists(fakeService.LastInputPath));
         Assert.True(File.Exists(fakeService.LastOutputPath));
+
+        var responseFeature = Assert.IsType<TestResponseFeature>(
+            controller.HttpContext.Features.Get<IHttpResponseFeature>());
+
+        await responseFeature.ExecuteOnCompletedAsync();
+
+        Assert.False(File.Exists(fakeService.LastInputPath));
+        Assert.False(File.Exists(fakeService.LastOutputPath));
     }
 
     [Fact]
@@ -143,180 +164,321 @@ public sealed class PDFStudioControllerTests
             "The converted PDF was not deleted after response completion.");
     }
 
-[Fact]
-public async Task ResponseCompletion_ReleasesInputAndOutputOwnership()
-{
-    var fakeService = new FakeConversionService();
+    [Fact]
+    public async Task ResponseCompletion_ReleasesInputAndOutputOwnership()
+    {
+        var fakeService = new FakeConversionService();
 
-    var controller = CreateController(
-        fakeService,
-        out _,
-        out var activeFileRegistry);
+        var controller = CreateController(
+            fakeService,
+            out _,
+            out var activeFileRegistry);
 
-    using var stream = CreateValidPptx();
+        using var stream = CreateValidPptx();
 
-    var file = new FormFile(
-        stream, 0, stream.Length, "file", "ownership-test.pptx");
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "ownership-test.pptx");
 
-    var result = await controller.ConvertPptxToPdf(
-        file,
-        CancellationToken.None);
+        var result = await controller.ConvertPptxToPdf(
+            file,
+            CancellationToken.None);
 
-    Assert.IsType<PhysicalFileResult>(result);
+        Assert.IsType<PhysicalFileResult>(result);
 
-    Assert.NotNull(fakeService.LastInputPath);
-    Assert.NotNull(fakeService.LastOutputPath);
+        Assert.NotNull(fakeService.LastInputPath);
+        Assert.NotNull(fakeService.LastOutputPath);
 
-    var inputPath = fakeService.LastInputPath;
-    var outputPath = fakeService.LastOutputPath;
+        var inputPath = fakeService.LastInputPath;
+        var outputPath = fakeService.LastOutputPath;
 
-    // Both files must remain protected while the response is pending.
-    Assert.Null(activeFileRegistry.TryClaimForCleanup(inputPath));
-    Assert.Null(activeFileRegistry.TryClaimForCleanup(outputPath));
+        // Both files must remain protected while the response is pending.
+        Assert.Null(activeFileRegistry.TryClaimForCleanup(inputPath));
+        Assert.Null(activeFileRegistry.TryClaimForCleanup(outputPath));
 
-    var responseFeature = Assert.IsType<TestResponseFeature>(
-        controller.HttpContext.Features.Get<IHttpResponseFeature>());
+        var responseFeature = Assert.IsType<TestResponseFeature>(
+            controller.HttpContext.Features.Get<IHttpResponseFeature>());
 
-    await responseFeature.ExecuteOnCompletedAsync();
+        await responseFeature.ExecuteOnCompletedAsync();
 
-    // The response callback deletes the files and releases both leases.
-    Assert.False(File.Exists(inputPath));
-    Assert.False(File.Exists(outputPath));
+        // The response callback deletes the files and releases both leases.
+        Assert.False(File.Exists(inputPath));
+        Assert.False(File.Exists(outputPath));
 
-    using var inputClaim =
-        activeFileRegistry.TryClaimForCleanup(inputPath);
+        using var inputClaim =
+            activeFileRegistry.TryClaimForCleanup(inputPath);
 
-    using var outputClaim =
-        activeFileRegistry.TryClaimForCleanup(outputPath);
+        using var outputClaim =
+            activeFileRegistry.TryClaimForCleanup(outputPath);
 
-    Assert.NotNull(inputClaim);
-    Assert.NotNull(outputClaim);
-}
+        Assert.NotNull(inputClaim);
+        Assert.NotNull(outputClaim);
+    }
+    [Fact]
+    public async Task UploadWriteFailure_PropagatesAndSkipsConversion()
+    {
+        var fakeService = new FakeConversionService();
+
+        var controller = CreateController(
+            fakeService,
+            out var storagePaths);
+
+        // Replace the upload directory with a regular file.
+        Directory.Delete(storagePaths.UploadDirectory);
+
+        File.WriteAllText(
+            storagePaths.UploadDirectory,
+            "This file blocks directory creation.");
+
+        using var stream = CreateValidPptx();
+
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "upload-failure.pptx");
+
+        await Assert.ThrowsAnyAsync<IOException>(
+            async () => await controller.ConvertPptxToPdf(
+                file,
+                CancellationToken.None));
+
+        Assert.Equal(
+            0,
+            fakeService.CallCount);
+    }
+
+    [Fact]
+    public async Task ConversionFailure_DeletesUploadAndReleasesOwnership()
+    {
+        var fakeService = new FakeConversionService
+        {
+            ThrowOnConversion = true
+        };
+
+        var controller = CreateController(
+            fakeService,
+            out var storagePaths,
+            out var activeFileRegistry);
+
+        using var stream = CreateValidPptx();
+
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "failure-test.pptx");
+
+        await Assert.ThrowsAsync<IOException>(
+            async () => await controller.ConvertPptxToPdf(
+                file,
+                CancellationToken.None));
+
+        Assert.NotNull(fakeService.LastInputPath);
+
+        string expectedOutputPath = Path.Combine(
+            storagePaths.ConvertedDirectory,
+            Path.GetFileNameWithoutExtension(fakeService.LastInputPath) + ".pdf");
+
+        Assert.False(
+            File.Exists(fakeService.LastInputPath),
+            "The uploaded PPTX remained after conversion failure.");
+
+        Assert.False(
+            File.Exists(expectedOutputPath),
+            "An output PDF unexpectedly remained after conversion failure.");
+
+        using var inputClaim =
+            activeFileRegistry.TryClaimForCleanup(fakeService.LastInputPath);
+
+        using var outputClaim =
+            activeFileRegistry.TryClaimForCleanup(expectedOutputPath);
+
+        Assert.NotNull(inputClaim);
+        Assert.NotNull(outputClaim);
+    }
+
+    [Fact]
+    public async Task ConversionFailure_ReleasesSemaphore_ForNextRequest()
+    {
+        var failingService = new FakeConversionService
+        {
+            ThrowOnConversion = true
+        };
+
+        var failingController = CreateController(
+            failingService,
+            out _);
+
+        using var firstStream = CreateValidPptx();
+
+        var firstFile = new FormFile(
+            firstStream,
+            0,
+            firstStream.Length,
+            "file",
+            "first.pptx");
+
+        await Assert.ThrowsAsync<IOException>(
+            async () => await failingController.ConvertPptxToPdf(
+                firstFile,
+                CancellationToken.None));
+
+        // A second request must be able to acquire the semaphore.
+        var successfulService = new FakeConversionService();
+
+        var successfulController = CreateController(
+            successfulService,
+            out _);
+
+        using var secondStream = CreateValidPptx();
+
+        var secondFile = new FormFile(
+            secondStream,
+            0,
+            secondStream.Length,
+            "file",
+            "second.pptx");
+
+        using var timeout = new CancellationTokenSource(
+            TimeSpan.FromSeconds(3));
+
+        var result = await successfulController.ConvertPptxToPdf(
+            secondFile,
+            timeout.Token);
+
+        Assert.IsType<PhysicalFileResult>(result);
+        Assert.Equal(1, successfulService.CallCount);
+
+        // Complete the response to trigger temporary-file cleanup.
+        var responseFeature = Assert.IsType<TestResponseFeature>(
+            successfulController.HttpContext.Features.Get<IHttpResponseFeature>());
+
+        await responseFeature.ExecuteOnCompletedAsync();
+    }
 
 	[Fact]
-public async Task RequestCancellationDuringConversion_DeletesUploadedFile()
-{
-    var fakeService = new FakeConversionService
+    public async Task RequestCancellationDuringConversion_DeletesUploadedFile()
     {
-        BlockUntilCancelled = true
-    };
+        var fakeService = new FakeConversionService
+        {
+            BlockUntilCancelled = true
+        };
 
-    var controller = CreateController(
-    fakeService,
-    out var storagePaths,
-    out var activeFileRegistry);
+        var controller = CreateController(
+        fakeService,
+        out var storagePaths,
+        out var activeFileRegistry);
 
-    var uploadDirectory = storagePaths.UploadDirectory;
+        var uploadDirectory = storagePaths.UploadDirectory;
 
-    var filesBefore = Directory.GetFiles(uploadDirectory)
-        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var filesBefore = Directory.GetFiles(uploadDirectory)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    using var stream = CreateValidPptx();
+        using var stream = CreateValidPptx();
 
-    var file = new FormFile(
-        stream, 0, stream.Length, "file", "cancel-test.pptx");
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "cancel-test.pptx");
 
-    using var cancellationSource = new CancellationTokenSource();
+        using var cancellationSource = new CancellationTokenSource();
 
-    var conversionTask = controller.ConvertPptxToPdf(
-        file,
-        cancellationSource.Token
-    );
+        var conversionTask = controller.ConvertPptxToPdf(
+            file,
+            cancellationSource.Token
+        );
 
-    await fakeService.ConversionStarted.Task.WaitAsync(
-        TimeSpan.FromSeconds(5));
+        await fakeService.ConversionStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5));
 
-    Assert.NotNull(fakeService.LastInputPath);
-    Assert.True(File.Exists(fakeService.LastInputPath));
+        Assert.NotNull(fakeService.LastInputPath);
+        Assert.True(File.Exists(fakeService.LastInputPath));
 
-    cancellationSource.Cancel();
+        cancellationSource.Cancel();
 
-    await Assert.ThrowsAnyAsync<OperationCanceledException>(
-        async () => await conversionTask);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await conversionTask);
 
-    Assert.False(
-        File.Exists(fakeService.LastInputPath),
-        "The uploaded PPTX was not deleted after request cancellation.");
+        Assert.False(
+            File.Exists(fakeService.LastInputPath),
+            "The uploaded PPTX was not deleted after request cancellation.");
 
-    var filesAfter = Directory.GetFiles(uploadDirectory)
-        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var filesAfter = Directory.GetFiles(uploadDirectory)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    Assert.True(
-        filesBefore.SetEquals(filesAfter),
-        "Unexpected files remained in uploadPPT after cancellation.");
+        Assert.True(
+            filesBefore.SetEquals(filesAfter),
+            "Unexpected files remained in uploadPPT after cancellation.");
 
-    Assert.Equal(1, fakeService.CallCount);
-	var expectedOutputPath = Path.Combine(
-    storagePaths.ConvertedDirectory,
-    Path.GetFileNameWithoutExtension(fakeService.LastInputPath!) + ".pdf");
+        Assert.Equal(1, fakeService.CallCount);
+	    var expectedOutputPath = Path.Combine(
+        storagePaths.ConvertedDirectory,
+        Path.GetFileNameWithoutExtension(fakeService.LastInputPath!) + ".pdf");
 
-	using var inputClaim =
-    	activeFileRegistry.TryClaimForCleanup(fakeService.LastInputPath!);
+	    using var inputClaim =
+    	    activeFileRegistry.TryClaimForCleanup(fakeService.LastInputPath!);
 
-	using var outputClaim =
-    	activeFileRegistry.TryClaimForCleanup(expectedOutputPath);
+	    using var outputClaim =
+    	    activeFileRegistry.TryClaimForCleanup(expectedOutputPath);
 
-	Assert.NotNull(inputClaim);
-	Assert.NotNull(outputClaim);
+	    Assert.NotNull(inputClaim);
+	    Assert.NotNull(outputClaim);
 
-}
+    }
 
-    private static PDFStudioController CreateController(
-    FakeConversionService fakeService)
-{
-    return CreateController(fakeService, out _, out _);
-}
-
-private static PDFStudioController CreateController(
-    FakeConversionService fakeService,
-    out StoragePaths storagePaths)
-{
-    return CreateController(fakeService, out storagePaths, out _);
-}
-
-private static PDFStudioController CreateController(
-    FakeConversionService fakeService,
-    out StoragePaths storagePaths,
-    out ActiveFileRegistry activeFileRegistry)
-{
-    var storageOptions = new StorageOptions();
-
-    storagePaths = new StoragePaths(
-        storageOptions,
-        Directory.GetCurrentDirectory()
-    );
-
-    storagePaths.EnsureDirectoriesExist();
-
-    activeFileRegistry = new ActiveFileRegistry();
-
-    fakeService.OutputDirectory = storagePaths.ConvertedDirectory;
-
-    var services = new ServiceCollection();
-
-    services.AddLogging();
-    services.AddSingleton<PresentationFileValidator>();
-    services.AddSingleton<IConversionService>(fakeService);
-    services.AddSingleton(storagePaths);
-    services.AddSingleton(activeFileRegistry);
-
-    var provider = services.BuildServiceProvider();
-
-    var httpContext = new DefaultHttpContext();
-
-    httpContext.Features.Set<IHttpResponseFeature>(
-        new TestResponseFeature());
-
-    var controller = ActivatorUtilities.CreateInstance<PDFStudioController>(
-        provider);
-
-    controller.ControllerContext = new ControllerContext
+    private  PDFStudioController CreateController(
+        FakeConversionService fakeService)
     {
-        HttpContext = httpContext
-    };
+        return CreateController(fakeService, out _, out _);
+    }
 
-    return controller;
-}
+    private  PDFStudioController CreateController(
+        FakeConversionService fakeService,
+        out StoragePaths storagePaths)
+    {
+        return CreateController(fakeService, out storagePaths, out _);
+    }
+
+    private  PDFStudioController CreateController(
+        FakeConversionService fakeService,
+        out StoragePaths storagePaths,
+        out ActiveFileRegistry activeFileRegistry)
+    {
+        // string rootDirectory = Path.Combine(
+        //     Path.GetTempPath(),
+        //     $"PDFStudioControllerTests_{Guid.NewGuid():N}");
+        //
+        // Directory.CreateDirectory(rootDirectory);
+
+        var storageOptions = new StorageOptions();
+
+        storagePaths = new StoragePaths(
+            storageOptions,
+            _rootDirectory);
+
+        storagePaths.EnsureDirectoriesExist();
+
+        activeFileRegistry = new ActiveFileRegistry();
+
+        fakeService.OutputDirectory = storagePaths.ConvertedDirectory;
+
+        var services = new ServiceCollection();
+
+        services.AddLogging();
+        services.AddSingleton<PresentationFileValidator>();
+        services.AddSingleton<IConversionService>(fakeService);
+        services.AddSingleton(storagePaths);
+        services.AddSingleton(activeFileRegistry);
+
+        var provider = services.BuildServiceProvider();
+
+        var httpContext = new DefaultHttpContext();
+
+        httpContext.Features.Set<IHttpResponseFeature>(
+            new TestResponseFeature());
+
+        var controller = ActivatorUtilities.CreateInstance<PDFStudioController>(
+            provider);
+
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = httpContext
+        };
+
+        return controller;
+    }
 
     private static MemoryStream CreateValidPptx()
     {
@@ -388,6 +550,8 @@ private static PDFStudioController CreateController(
 
     private sealed class FakeConversionService : IConversionService
     {
+        public bool ThrowOnConversion { get; set; }
+
         public int CallCount { get; private set; }
 
         public string? LastInputPath { get; private set; }
@@ -413,6 +577,12 @@ private static PDFStudioController CreateController(
     LastCancellationToken = cancellationToken;
 
     ConversionStarted.TrySetResult(true);
+
+    if (ThrowOnConversion)
+    {
+        throw new IOException("Simulated conversion failure.");
+    }
+
 
     if (BlockUntilCancelled)
     {

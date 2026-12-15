@@ -36,6 +36,7 @@ storagePaths.EnsureDirectoriesExist();
 builder.Services.AddSingleton(storageOptions);
 builder.Services.AddSingleton(storagePaths);
 builder.Services.AddSingleton<ActiveFileRegistry>();
+builder.Services.AddHostedService<TemporaryFileCleanupService>();
 
 builder.Services.AddHttpClient<IConversionService, GotenbergConversionService>(client =>
 {

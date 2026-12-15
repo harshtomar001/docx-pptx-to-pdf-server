@@ -154,7 +154,7 @@ public sealed class GotenbergConversionServiceTests
     }
 
 	[Fact]
-public async Task ConvertPptxToPdfAsync_CancelledDuringResponseCopy_DeletesPartialPdf()
+    public async Task ConvertPptxToPdfAsync_CancelledDuringResponseCopy_DeletesPartialPdf()
 {
     string rootDirectory = CreateTemporaryDirectory();
 
@@ -220,6 +220,129 @@ public async Task ConvertPptxToPdfAsync_CancelledDuringResponseCopy_DeletesParti
     }
 }
 
+    [Fact]
+    public async Task ConvertPptxToPdfAsync_OutputDirectoryUnavailable_PropagatesIOException()
+    {
+        string rootDirectory = CreateTemporaryDirectory();
+
+        try
+        {
+            var storagePaths = CreateStoragePaths(rootDirectory);
+
+            string inputPath = Path.Combine(
+                rootDirectory,
+                "output-failure.pptx");
+
+            await File.WriteAllBytesAsync(inputPath, [1, 2, 3, 4, 5]);
+
+            // Replace the convertedPDF directory with a regular file.
+            Directory.Delete(storagePaths.ConvertedDirectory);
+
+            File.WriteAllText(
+                storagePaths.ConvertedDirectory,
+                "This file blocks output directory creation.");
+
+            var handler = new FakeHttpMessageHandler(
+                (_, _) =>
+                {
+                    byte[] pdfBytes = Encoding.ASCII.GetBytes(
+                        "%PDF-1.7\nTest PDF content");
+
+                    var response = new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(pdfBytes)
+                    };
+
+                    response.Content.Headers.ContentType =
+                        new MediaTypeHeaderValue("application/pdf");
+
+                    return Task.FromResult(response);
+                });
+
+            using var httpClient = new HttpClient(handler)
+            {
+                BaseAddress = new Uri("http://localhost:3000")
+            };
+
+            var service = CreateService(httpClient, storagePaths);
+
+            await Assert.ThrowsAnyAsync<IOException>(
+                async () => await service.ConvertPptxToPdfAsync(
+                    inputPath,
+                    CancellationToken.None));
+
+            string expectedOutputPath = Path.Combine(
+                storagePaths.ConvertedDirectory,
+                "output-failure.pdf");
+
+            Assert.False(
+                File.Exists(expectedOutputPath),
+                "An output PDF unexpectedly exists despite the unavailable directory.");
+        }
+        finally
+        {
+            Directory.Delete(rootDirectory, true);
+        }
+    }
+
+    [Fact]
+    public async Task ConvertPptxToPdfAsync_ResponseReadFails_DeletesPartialPdf()
+    {
+        string rootDirectory = CreateTemporaryDirectory();
+
+        try
+        {
+            var storagePaths = CreateStoragePaths(rootDirectory);
+
+            string inputPath = Path.Combine(
+                rootDirectory,
+                "io-failure.pptx");
+
+            await File.WriteAllBytesAsync(inputPath, [1, 2, 3, 4, 5]);
+
+            var failingStream = new IOExceptionDuringReadStream(
+                Encoding.ASCII.GetBytes("%PDF-1.7\nPartial content"));
+
+            var handler = new FakeHttpMessageHandler(
+                (_, _) =>
+                {
+                    var response = new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StreamContent(failingStream)
+                    };
+
+                    response.Content.Headers.ContentType =
+                        new MediaTypeHeaderValue("application/pdf");
+
+                    return Task.FromResult(response);
+                });
+
+            using var httpClient = new HttpClient(handler)
+            {
+                BaseAddress = new Uri("http://localhost:3000")
+            };
+
+            var service = CreateService(httpClient, storagePaths);
+
+            await Assert.ThrowsAsync<IOException>(
+                async () => await service.ConvertPptxToPdfAsync(
+                    inputPath,
+                    CancellationToken.None));
+
+            string expectedOutputPath = Path.Combine(
+                storagePaths.ConvertedDirectory,
+                "io-failure.pdf");
+
+            Assert.False(
+                File.Exists(expectedOutputPath),
+                "The partially written PDF was not deleted after the I/O failure.");
+        }
+        finally
+        {
+            Directory.Delete(rootDirectory, true);
+        }
+    }
+
     private static GotenbergConversionService CreateService(
         HttpClient httpClient,
         StoragePaths storagePaths)
@@ -274,35 +397,35 @@ public async Task ConvertPptxToPdfAsync_CancelledDuringResponseCopy_DeletesParti
             return _handler(request, cancellationToken);
         }
     }
-private sealed class CancellationDuringReadStream : Stream
-{
-    private readonly byte[] _prefix;
-    private bool _prefixReturned;
-
-    public TaskCompletionSource<bool> BlockingReadStarted { get; } =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    public CancellationDuringReadStream(byte[] prefix)
+    private sealed class CancellationDuringReadStream : Stream
     {
-        _prefix = prefix;
-    }
+        private readonly byte[] _prefix;
+        private bool _prefixReturned;
 
-    public override bool CanRead => true;
-    public override bool CanSeek => false;
-    public override bool CanWrite => false;
+        public TaskCompletionSource<bool> BlockingReadStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public override long Length => throw new NotSupportedException();
+        public CancellationDuringReadStream(byte[] prefix)
+        {
+            _prefix = prefix;
+        }
 
-    public override long Position
-    {
-        get => throw new NotSupportedException();
-        set => throw new NotSupportedException();
-    }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
 
-    public override int Read(byte[] buffer, int offset, int count)
-    {
-        throw new NotSupportedException();
-    }
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            throw new NotSupportedException();
+        }
 
     public override ValueTask<int> ReadAsync(
         Memory<byte> buffer,
@@ -347,5 +470,66 @@ private sealed class CancellationDuringReadStream : Stream
     public override void Write(byte[] buffer, int offset, int count) =>
         throw new NotSupportedException();
 }
+
+    private sealed class IOExceptionDuringReadStream : Stream
+    {
+        private readonly byte[] _prefix;
+        private bool _prefixReturned;
+
+        public IOExceptionDuringReadStream(byte[] prefix)
+        {
+            _prefix = prefix;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+
+        public override long Length =>
+            throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            throw new NotSupportedException();
+        }
+
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_prefixReturned)
+            {
+                _prefixReturned = true;
+
+                int count = Math.Min(buffer.Length, _prefix.Length);
+
+                _prefix.AsMemory(0, count).CopyTo(buffer);
+
+                return ValueTask.FromResult(count);
+            }
+
+            return ValueTask.FromException<int>(
+                new IOException("Simulated response stream read failure."));
+        }
+
+        public override void Flush() =>
+            throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) =>
+            throw new NotSupportedException();
+
+        public override void SetLength(long value) =>
+            throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+    }
+
 }
 
