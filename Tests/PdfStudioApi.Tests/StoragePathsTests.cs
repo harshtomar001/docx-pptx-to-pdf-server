@@ -193,6 +193,62 @@ public class StoragePathsTests
             options.Validate);
     }
 
+    [Theory]
+    [InlineData("storage", "storage", "documents")]
+    [InlineData("storage", "storage/output", "documents")]
+    [InlineData("storage/uploads", "storage", "documents")]
+    [InlineData("uploads", "converted", "uploads/documents")]
+    [InlineData("uploads", "converted/documents", "converted")]
+    [InlineData("storage/uploads", "storage/temp/../uploads", "documents")]
+    public void Constructor_OverlappingDirectories_ThrowsInvalidOperationException(
+        string uploadDirectory,
+        string convertedDirectory,
+        string documentDirectory)
+    {
+        string root = CreateTemporaryDirectory();
+
+        try
+        {
+            var options = new StorageOptions
+            {
+                UploadDirectory = uploadDirectory,
+                ConvertedDirectory = convertedDirectory,
+                DocumentUploadDirectory = documentDirectory
+            };
+
+            Assert.Throws<InvalidOperationException>(
+                () => new StoragePaths(options, root));
+        }
+        finally
+        {
+            DeleteTemporaryDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void Constructor_SimilarDirectoryNames_DoesNotRejectValidPaths()
+    {
+        string root = CreateTemporaryDirectory();
+
+        try
+        {
+            var options = new StorageOptions
+            {
+                UploadDirectory = "storage",
+                ConvertedDirectory = "storage2",
+                DocumentUploadDirectory = "documents"
+            };
+
+            var paths = new StoragePaths(options, root);
+
+            Assert.NotNull(paths);
+        }
+        finally
+        {
+            DeleteTemporaryDirectory(root);
+        }
+    }
+
     private static string CreateTemporaryDirectory()
     {
         string path = Path.Combine(

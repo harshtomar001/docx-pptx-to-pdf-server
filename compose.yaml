@@ -20,9 +20,12 @@
       ASPNETCORE_HTTP_PORTS: 8080
       Gotenberg__BaseUrl: http://gotenberg:3000
 
-
     depends_on:
-      - gotenberg
+      gotenberg:
+        condition: service_healthy
+
+    mem_limit: 512m
+    cpus: 0.50
 
     restart: unless-stopped
 
@@ -32,5 +35,19 @@
   # ==========================================
   gotenberg:
     image: gotenberg/gotenberg:9-libreoffice
+
+    mem_limit: 1g
+    cpus: 1.0
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl --fail --silent --show-error http://127.0.0.1:3000/health || exit 1"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+    stop_grace_period: 45s
 
     restart: unless-stopped

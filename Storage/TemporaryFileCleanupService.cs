@@ -92,6 +92,25 @@ public sealed class TemporaryFileCleanupService : BackgroundService
                 "Failed to clean converted PDF files.");
         }
 
+        try
+        {
+            CleanupDirectory(
+                _storagePaths.DocumentUploadDirectory,
+                IsTemporaryDocumentUpload,
+                cancellationToken);
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(
+                exception,
+                "Failed to clean temporary document uploads.");
+        }
+
         return Task.CompletedTask;
     }
 
@@ -208,6 +227,11 @@ public sealed class TemporaryFileCleanupService : BackgroundService
     private static bool IsTemporaryConvertedPdf(string fileName)
     {
         return HasGuidFileName(fileName, ".pdf");
+    }
+    private static bool IsTemporaryDocumentUpload(string fileName)
+    {
+        return HasGuidFileName(fileName, ".docx")
+               || HasGuidFileName(fileName, ".doc");
     }
 
     private static bool HasGuidFileName(

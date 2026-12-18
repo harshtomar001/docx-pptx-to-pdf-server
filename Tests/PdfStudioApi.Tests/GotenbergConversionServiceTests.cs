@@ -343,14 +343,241 @@ public sealed class GotenbergConversionServiceTests
         }
     }
 
+    [Fact]
+    public async Task ConvertPptxToPdfAsync_UnsuccessfulResponse_ThrowsWithoutExposingResponseBody()
+    {
+        string rootDirectory = CreateTemporaryDirectory();
+
+        try
+        {
+            var storagePaths = CreateStoragePaths(rootDirectory);
+
+            string inputPath = Path.Combine(
+                rootDirectory,
+                "failed-conversion.pptx");
+
+            await File.WriteAllBytesAsync(inputPath, [1, 2, 3, 4, 5]);
+
+            const string sensitiveErrorDetails =
+                "Internal server path: /var/lib/gotenberg/private-data";
+
+            var handler = new FakeHttpMessageHandler(
+                (_, _) =>
+                {
+                    return Task.FromResult(
+                        new HttpResponseMessage(HttpStatusCode.BadGateway)
+                        {
+                            Content = new StringContent(sensitiveErrorDetails)
+                        });
+                });
+
+            using var httpClient = new HttpClient(handler)
+            {
+                BaseAddress = new Uri("http://localhost:3000")
+            };
+
+            var service = CreateService(httpClient, storagePaths);
+
+            HttpRequestException exception =
+                await Assert.ThrowsAsync<HttpRequestException>(
+                    async () => await service.ConvertPptxToPdfAsync(
+                        inputPath,
+                        CancellationToken.None));
+
+            Assert.Equal(
+                HttpStatusCode.BadGateway,
+                exception.StatusCode);
+
+            Assert.Contains("502", exception.Message);
+
+            Assert.DoesNotContain(
+                sensitiveErrorDetails,
+                exception.Message);
+
+            string expectedOutputPath = Path.Combine(
+                storagePaths.ConvertedDirectory,
+                "failed-conversion.pdf");
+
+            Assert.False(File.Exists(expectedOutputPath));
+        }
+        finally
+        {
+            Directory.Delete(rootDirectory, true);
+        }
+    }
+
+    [Fact]
+    public async Task ConvertPptxToPdfAsync_OutputBelowLimit_SavesPdf()
+    {
+        string rootDirectory = CreateTemporaryDirectory();
+
+        try
+        {
+            var storagePaths = CreateStoragePaths(rootDirectory);
+
+            string inputPath = Path.Combine(rootDirectory, "below-limit.pptx");
+            await File.WriteAllBytesAsync(inputPath, [1, 2, 3, 4, 5]);
+
+            byte[] pdfBytes = Encoding.ASCII.GetBytes("%PDF-1.7\nSmall PDF");
+
+            var handler = new FakeHttpMessageHandler(
+                (_, _) => Task.FromResult(
+                    new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(pdfBytes)
+                        {
+                            Headers =
+                            {
+                                ContentType = new MediaTypeHeaderValue("application/pdf")
+                            }
+                        }
+                    }));
+
+            using var httpClient = new HttpClient(handler)
+            {
+                BaseAddress = new Uri("http://localhost:3000")
+            };
+
+            var limits = new ConversionLimitsOptions
+            {
+                MaxGeneratedPdfSizeBytes = pdfBytes.Length + 1
+            };
+
+            var service = CreateService(httpClient, storagePaths, limits);
+
+            string outputPath = await service.ConvertPptxToPdfAsync(
+                inputPath,
+                CancellationToken.None);
+
+            Assert.True(File.Exists(outputPath));
+            Assert.Equal(pdfBytes, await File.ReadAllBytesAsync(outputPath));
+        }
+        finally
+        {
+            Directory.Delete(rootDirectory, true);
+        }
+    }
+
+    [Fact]
+    public async Task ConvertPptxToPdfAsync_OutputExactlyAtLimit_SavesPdf()
+    {
+        string rootDirectory = CreateTemporaryDirectory();
+
+        try
+        {
+            var storagePaths = CreateStoragePaths(rootDirectory);
+
+            string inputPath = Path.Combine(rootDirectory, "exact-limit.pptx");
+            await File.WriteAllBytesAsync(inputPath, [1, 2, 3, 4, 5]);
+
+            byte[] pdfBytes = Encoding.ASCII.GetBytes("%PDF-1.7\nExact limit PDF");
+
+            var handler = new FakeHttpMessageHandler(
+                (_, _) => Task.FromResult(
+                    new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(pdfBytes)
+                        {
+                            Headers =
+                            {
+                                ContentType = new MediaTypeHeaderValue("application/pdf")
+                            }
+                        }
+                    }));
+
+            using var httpClient = new HttpClient(handler)
+            {
+                BaseAddress = new Uri("http://localhost:3000")
+            };
+
+            var limits = new ConversionLimitsOptions
+            {
+                MaxGeneratedPdfSizeBytes = pdfBytes.Length
+            };
+
+            var service = CreateService(httpClient, storagePaths, limits);
+
+            string outputPath = await service.ConvertPptxToPdfAsync(
+                inputPath,
+                CancellationToken.None);
+
+            Assert.True(File.Exists(outputPath));
+            Assert.Equal(pdfBytes, await File.ReadAllBytesAsync(outputPath));
+        }
+        finally
+        {
+            Directory.Delete(rootDirectory, true);
+        }
+    }
+
+    [Fact]
+    public async Task ConvertPptxToPdfAsync_OutputExceedsLimit_ThrowsAndDeletesPartialPdf()
+    {
+        string rootDirectory = CreateTemporaryDirectory();
+
+        try
+        {
+            var storagePaths = CreateStoragePaths(rootDirectory);
+
+            string inputPath = Path.Combine(rootDirectory, "above-limit.pptx");
+            await File.WriteAllBytesAsync(inputPath, [1, 2, 3, 4, 5]);
+
+            byte[] pdfBytes = Encoding.ASCII.GetBytes("%PDF-1.7\nPDF exceeds configured limit");
+
+            var handler = new FakeHttpMessageHandler(
+                (_, _) => Task.FromResult(
+                    new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(pdfBytes)
+                        {
+                            Headers =
+                            {
+                                ContentType = new MediaTypeHeaderValue("application/pdf")
+                            }
+                        }
+                    }));
+
+            using var httpClient = new HttpClient(handler)
+            {
+                BaseAddress = new Uri("http://localhost:3000")
+            };
+
+            var limits = new ConversionLimitsOptions
+            {
+                MaxGeneratedPdfSizeBytes = pdfBytes.Length - 1
+            };
+
+            var service = CreateService(httpClient, storagePaths, limits);
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+                async () => await service.ConvertPptxToPdfAsync(
+                    inputPath,
+                    CancellationToken.None));
+
+            Assert.Contains("maximum allowed size", exception.Message);
+
+            string expectedOutputPath = Path.Combine(
+                storagePaths.ConvertedDirectory,
+                "above-limit.pdf");
+
+            Assert.False(File.Exists(expectedOutputPath));
+        }
+        finally
+        {
+            Directory.Delete(rootDirectory, true);
+        }
+    }
+
     private static GotenbergConversionService CreateService(
         HttpClient httpClient,
-        StoragePaths storagePaths)
+        StoragePaths storagePaths,
+        ConversionLimitsOptions? conversionLimits = null)
     {
         return new GotenbergConversionService(
             httpClient,
             NullLogger<GotenbergConversionService>.Instance,
-            storagePaths);
+            storagePaths,
+            conversionLimits ?? new ConversionLimitsOptions());
     }
 
     private static StoragePaths CreateStoragePaths(string rootDirectory)

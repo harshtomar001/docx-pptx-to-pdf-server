@@ -418,6 +418,227 @@ public sealed class PDFStudioControllerTests:  IDisposable
 
     }
 
+    [Fact]
+    public async Task ValidDocx_CallsConversionService_AndCleansFiles()
+    {
+        var fakeService = new FakeConversionService();
+        var controller = CreateController(fakeService);
+
+        using var stream = CreateValidDocx();
+
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "valid.docx");
+
+        var result = await controller.ConvertDocxToPdf(
+            file, CancellationToken.None);
+
+        Assert.IsType<PhysicalFileResult>(result);
+        Assert.Equal(1, fakeService.CallCount);
+
+        Assert.NotNull(fakeService.LastInputPath);
+        Assert.NotNull(fakeService.LastOutputPath);
+
+        Assert.True(File.Exists(fakeService.LastInputPath));
+        Assert.True(File.Exists(fakeService.LastOutputPath));
+
+        var responseFeature = Assert.IsType<TestResponseFeature>(
+            controller.HttpContext.Features.Get<IHttpResponseFeature>());
+
+        await responseFeature.ExecuteOnCompletedAsync();
+
+        Assert.False(File.Exists(fakeService.LastInputPath));
+        Assert.False(File.Exists(fakeService.LastOutputPath));
+    }
+
+    [Fact]
+    public async Task ValidDoc_CallsConversionService()
+    {
+        var fakeService = new FakeConversionService();
+        var controller = CreateController(fakeService);
+
+        using var stream = CreateValidDoc();
+
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "valid.doc");
+
+        var result = await controller.ConvertDocxToPdf(
+            file, CancellationToken.None);
+
+        Assert.IsType<PhysicalFileResult>(result);
+        Assert.Equal(1, fakeService.CallCount);
+
+        Assert.NotNull(fakeService.LastInputPath);
+        Assert.True(File.Exists(fakeService.LastInputPath));
+
+        var responseFeature = Assert.IsType<TestResponseFeature>(
+            controller.HttpContext.Features.Get<IHttpResponseFeature>());
+
+        await responseFeature.ExecuteOnCompletedAsync();
+
+        Assert.False(File.Exists(fakeService.LastInputPath));
+        Assert.False(File.Exists(fakeService.LastOutputPath!));
+    }
+
+    [Fact]
+    public async Task InvalidDocx_ReturnsBadRequestAndSkipsConversion()
+    {
+        var fakeService = new FakeConversionService();
+        var controller = CreateController(fakeService, out var storagePaths);
+
+        var filesBefore = Directory.GetFiles(
+                storagePaths.DocumentUploadDirectory)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        using var stream = new MemoryStream(
+            Encoding.UTF8.GetBytes("Not a valid DOCX file"));
+
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "invalid.docx");
+
+        var result = await controller.ConvertDocxToPdf(
+            file, CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Equal(0, fakeService.CallCount);
+
+        var filesAfter = Directory.GetFiles(
+                storagePaths.DocumentUploadDirectory)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        Assert.True(filesBefore.SetEquals(filesAfter));
+    }
+    [Fact]
+    public async Task UnsupportedDocumentExtension_ReturnsBadRequest()
+    {
+        var fakeService = new FakeConversionService();
+        var controller = CreateController(fakeService);
+
+        using var stream = new MemoryStream(
+            Encoding.UTF8.GetBytes("some content"));
+
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "document.pdf");
+
+        var result = await controller.ConvertDocxToPdf(
+            file, CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Equal(0, fakeService.CallCount);
+    }
+
+    [Fact]
+    public async Task EmptyDocumentUpload_ReturnsBadRequest()
+    {
+        var fakeService = new FakeConversionService();
+        var controller = CreateController(fakeService);
+
+        using var stream = new MemoryStream();
+
+        var file = new FormFile(
+            stream, 0, 0, "file", "empty.docx");
+
+        var result = await controller.ConvertDocxToPdf(
+            file, CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Equal(0, fakeService.CallCount);
+    }
+
+    [Fact]
+    public async Task DocumentConversionFailure_DeletesUploadAndReleasesOwnership()
+    {
+        var fakeService = new FakeConversionService
+        {
+            ThrowOnConversion = true
+        };
+
+        var controller = CreateController(
+            fakeService,
+            out var storagePaths,
+            out var activeFileRegistry);
+
+        using var stream = CreateValidDocx();
+
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "failure.docx");
+
+        await Assert.ThrowsAsync<IOException>(
+            async () => await controller.ConvertDocxToPdf(
+                file, CancellationToken.None));
+
+        Assert.NotNull(fakeService.LastInputPath);
+
+        string expectedOutputPath = Path.Combine(
+            storagePaths.ConvertedDirectory,
+            Path.GetFileNameWithoutExtension(
+                fakeService.LastInputPath) + ".pdf");
+
+        Assert.False(File.Exists(fakeService.LastInputPath));
+        Assert.False(File.Exists(expectedOutputPath));
+
+        using var inputClaim =
+            activeFileRegistry.TryClaimForCleanup(
+                fakeService.LastInputPath);
+
+        using var outputClaim =
+            activeFileRegistry.TryClaimForCleanup(expectedOutputPath);
+
+        Assert.NotNull(inputClaim);
+        Assert.NotNull(outputClaim);
+    }
+
+    [Fact]
+    public async Task DocumentCancellation_DeletesUploadAndReleasesOwnership()
+    {
+        var fakeService = new FakeConversionService
+        {
+            BlockUntilCancelled = true
+        };
+
+        var controller = CreateController(
+            fakeService,
+            out var storagePaths,
+            out var activeFileRegistry);
+
+        using var stream = CreateValidDocx();
+
+        var file = new FormFile(
+            stream, 0, stream.Length, "file", "cancel.docx");
+
+        using var cancellationSource = new CancellationTokenSource();
+
+        var conversionTask = controller.ConvertDocxToPdf(
+            file, cancellationSource.Token);
+
+        await fakeService.ConversionStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(fakeService.LastInputPath);
+        Assert.True(File.Exists(fakeService.LastInputPath));
+
+        cancellationSource.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await conversionTask);
+
+        Assert.False(File.Exists(fakeService.LastInputPath));
+
+        string expectedOutputPath = Path.Combine(
+            storagePaths.ConvertedDirectory,
+            Path.GetFileNameWithoutExtension(
+                fakeService.LastInputPath) + ".pdf");
+
+        using var inputClaim =
+            activeFileRegistry.TryClaimForCleanup(
+                fakeService.LastInputPath);
+
+        using var outputClaim =
+            activeFileRegistry.TryClaimForCleanup(expectedOutputPath);
+
+        Assert.NotNull(inputClaim);
+        Assert.NotNull(outputClaim);
+    }
+
     private  PDFStudioController CreateController(
         FakeConversionService fakeService)
     {
@@ -458,6 +679,7 @@ public sealed class PDFStudioControllerTests:  IDisposable
 
         services.AddLogging();
         services.AddSingleton<PresentationFileValidator>();
+        services.AddSingleton<DocumentFileValidator>();
         services.AddSingleton<IConversionService>(fakeService);
         services.AddSingleton(storagePaths);
         services.AddSingleton(activeFileRegistry);
@@ -535,6 +757,72 @@ public sealed class PDFStudioControllerTests:  IDisposable
         return stream;
     }
 
+    private static MemoryStream CreateValidDocx()
+    {
+        var stream = new MemoryStream();
+
+        using (var archive = new ZipArchive(
+                   stream,
+                   ZipArchiveMode.Create,
+                   true))
+        {
+            AddEntry(
+                archive,
+                "[Content_Types].xml",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                    <Default Extension="xml" ContentType="application/xml"/>
+                    <Override PartName="/word/document.xml"
+                        ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+                </Types>
+                """);
+
+            AddEntry(
+                archive,
+                "_rels/.rels",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                    <Relationship Id="rId1"
+                        Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+                        Target="word/document.xml"/>
+                </Relationships>
+                """);
+
+            AddEntry(
+                archive,
+                "word/document.xml",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                    <w:body>
+                        <w:p>
+                            <w:r>
+                                <w:t>Hello DOCX</w:t>
+                            </w:r>
+                        </w:p>
+                        <w:sectPr/>
+                    </w:body>
+                </w:document>
+                """);
+        }
+
+        stream.Position = 0;
+        return stream;
+    }
+
+    private static MemoryStream CreateValidDoc()
+    {
+        byte[] oleHeader =
+        [
+            0xD0, 0xCF, 0x11, 0xE0,
+            0xA1, 0xB1, 0x1A, 0xE1
+        ];
+
+        return new MemoryStream(oleHeader);
+    }
+
     private static void AddEntry(
         ZipArchive archive,
         string name,
@@ -568,81 +856,89 @@ public sealed class PDFStudioControllerTests:  IDisposable
     				new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task<string> ConvertPptxToPdfAsync(
-    string inputPath,
-    CancellationToken cancellationToken)
-{
-    CallCount++;
-
-    LastInputPath = inputPath;
-    LastCancellationToken = cancellationToken;
-
-    ConversionStarted.TrySetResult(true);
-
-    if (ThrowOnConversion)
-    {
-        throw new IOException("Simulated conversion failure.");
-    }
-
-
-    if (BlockUntilCancelled)
-    {
-        await Task.Delay(
-            Timeout.InfiniteTimeSpan,
-            cancellationToken
-        );
-    }
-
-    var outputDirectory = OutputDirectory;
-
-    Directory.CreateDirectory(outputDirectory);
-
-    LastOutputPath = Path.Combine(
-    outputDirectory,
-    Path.GetFileNameWithoutExtension(inputPath) + ".pdf");
-
-    await File.WriteAllBytesAsync(
-        LastOutputPath,
-        Encoding.UTF8.GetBytes("%PDF-1.7\nFake PDF content"),
-        cancellationToken
-    );
-
-    return LastOutputPath;
-}
-    }
-
-private sealed class TestResponseFeature : IHttpResponseFeature
-{
-    private readonly List<(Func<object, Task> Callback, object State)>
-        _onCompleted = [];
-
-    public int StatusCode { get; set; } = 200;
-
-    public string? ReasonPhrase { get; set; }
-
-    public IHeaderDictionary Headers { get; set; } =
-        new HeaderDictionary();
-
-    public Stream Body { get; set; } = Stream.Null;
-
-    public bool HasStarted { get; set; }
-
-    public void OnStarting(Func<object, Task> callback, object state)
-    {
-    }
-
-    public void OnCompleted(Func<object, Task> callback, object state)
-    {
-        _onCompleted.Add((callback, state));
-    }
-
-    public async Task ExecuteOnCompletedAsync()
-    {
-        foreach (var registration in _onCompleted.AsEnumerable().Reverse())
+            string inputPath,
+            CancellationToken cancellationToken)
         {
-            await registration.Callback(registration.State);
+            CallCount++;
+
+            LastInputPath = inputPath;
+            LastCancellationToken = cancellationToken;
+
+            ConversionStarted.TrySetResult(true);
+
+            if (ThrowOnConversion)
+            {
+                throw new IOException("Simulated conversion failure.");
+            }
+
+
+            if (BlockUntilCancelled)
+            {
+                await Task.Delay(
+                    Timeout.InfiniteTimeSpan,
+                    cancellationToken
+                );
+            }
+
+            var outputDirectory = OutputDirectory;
+
+            Directory.CreateDirectory(outputDirectory);
+
+            LastOutputPath = Path.Combine(
+            outputDirectory,
+            Path.GetFileNameWithoutExtension(inputPath) + ".pdf");
+
+            await File.WriteAllBytesAsync(
+                LastOutputPath,
+                Encoding.UTF8.GetBytes("%PDF-1.7\nFake PDF content"),
+                cancellationToken
+            );
+
+            return LastOutputPath;
+        }
+        public Task<string> ConvertDocxToPdfAsync(
+            string inputPath,
+            CancellationToken cancellationToken)
+        {
+            return ConvertPptxToPdfAsync(
+                inputPath,
+                cancellationToken);
         }
     }
-}
+
+    private sealed class TestResponseFeature : IHttpResponseFeature
+    {
+        private readonly List<(Func<object, Task> Callback, object State)>
+            _onCompleted = [];
+
+        public int StatusCode { get; set; } = 200;
+
+        public string? ReasonPhrase { get; set; }
+
+        public IHeaderDictionary Headers { get; set; } =
+            new HeaderDictionary();
+
+        public Stream Body { get; set; } = Stream.Null;
+
+        public bool HasStarted { get; set; }
+
+        public void OnStarting(Func<object, Task> callback, object state)
+        {
+        }
+
+        public void OnCompleted(Func<object, Task> callback, object state)
+        {
+            _onCompleted.Add((callback, state));
+        }
+
+        public async Task ExecuteOnCompletedAsync()
+        {
+            foreach (var registration in _onCompleted.AsEnumerable().Reverse())
+            {
+                await registration.Callback(registration.State);
+            }
+        }
+    }
 }
 
 [CollectionDefinition("Controller tests", DisableParallelization = true)]

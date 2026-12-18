@@ -4,6 +4,7 @@ using System.Diagnostics;
 using PdfStudioApi.Configuration;
 using PdfStudioApi.Storage;
 using PdfStudioApi.Validation;
+using Microsoft.AspNetCore.RateLimiting;
 
 
 namespace PdfStudioApi.Controllers
@@ -17,12 +18,14 @@ namespace PdfStudioApi.Controllers
         private readonly PresentationFileValidator _fileValidator;
         private readonly StoragePaths _storagePaths;
         private readonly ActiveFileRegistry _activeFileRegistry;
+        private readonly DocumentFileValidator _documentFileValidator;
 
         public PDFStudioController(IConversionService conversionService,
             ILogger<PDFStudioController> logger,
             PresentationFileValidator fileValidator,
             StoragePaths storagePaths,
-            ActiveFileRegistry activeFileRegistry)
+            ActiveFileRegistry activeFileRegistry,
+            DocumentFileValidator documentFileValidator)
         {
 
             _conversionService = conversionService;
@@ -30,6 +33,7 @@ namespace PdfStudioApi.Controllers
             _fileValidator = fileValidator;
             _storagePaths = storagePaths;
             _activeFileRegistry = activeFileRegistry;
+            _documentFileValidator = documentFileValidator;
 
         }
 
@@ -38,8 +42,9 @@ namespace PdfStudioApi.Controllers
         {
             return Ok("API is running");
         }
-        private static readonly SemaphoreSlim _conversionLock = new SemaphoreSlim(1, 1);
 
+
+        [EnableRateLimiting("conversion")]
         [HttpPost("pptx-to-pdf")]
         public async Task<IActionResult> ConvertPptxToPdf(
             IFormFile file,
@@ -72,7 +77,7 @@ namespace PdfStudioApi.Controllers
 
             var stopwatch = Stopwatch.StartNew();
 
-            bool semaphoreAcquired = false;
+
 
             string requestId =
                 Activity.Current?.TraceId.ToString() ?? HttpContext.TraceIdentifier;
@@ -143,8 +148,6 @@ namespace PdfStudioApi.Controllers
                 }
 
                 // Wait for conversion access.
-                await _conversionLock.WaitAsync(cancellationToken);
-                semaphoreAcquired = true;
 
                 _logger.LogInformation(
                     "Document conversion started. RequestId: {RequestId}, FileSizeBytes: {FileSizeBytes}, Extension: {Extension}",
@@ -153,8 +156,7 @@ namespace PdfStudioApi.Controllers
                     extension
                 );
 
-                try
-                {
+
 
                     string expectedOutputPath = Path.Combine(
 
@@ -175,15 +177,8 @@ namespace PdfStudioApi.Controllers
                         requestId,
                         stopwatch.ElapsedMilliseconds
                     );
-                }
-                finally
-                {
-                    if (semaphoreAcquired)
-                    {
-                        _conversionLock.Release();
-                        semaphoreAcquired = false;
-                    }
-                }
+
+
 
                 // Register cleanup after the response completes.
                 Response.OnCompleted(() =>
@@ -244,11 +239,6 @@ namespace PdfStudioApi.Controllers
             }
             finally
             {
-                // Release the semaphore only if this request acquired it.
-                if (semaphoreAcquired)
-                {
-                    _conversionLock.Release();
-                }
 
                 // If ownership was not transferred to Response.OnCompleted,
                 // release it here to prevent ownership leaks.
@@ -259,10 +249,192 @@ namespace PdfStudioApi.Controllers
                 }
             }
         }
+
+
+        [EnableRateLimiting("conversion")]
         [HttpPost("docx-to-pdf")]
-        public async Task<IActionResult> ConvertDocxToPdf(IFormFile file)
+        public async Task<IActionResult> ConvertDocxToPdf(
+            IFormFile file,
+            CancellationToken cancellationToken)
         {
-            return Ok("success");
+            if (file == null || file.Length == 0)
+                return BadRequest("No file received.");
+
+            string extension =
+                Path.GetExtension(file.FileName).ToLowerInvariant();
+
+            if (extension != ".doc" && extension != ".docx")
+                return BadRequest("Only DOC/DOCX files are allowed.");
+
+            string documentName =
+                Path.GetFileNameWithoutExtension(file.FileName);
+
+            string uniqueName = $"{Guid.NewGuid():D}{extension}";
+
+            string inputPath = Path.Combine(
+                _storagePaths.DocumentUploadDirectory,
+                uniqueName);
+
+            string? outputPath = null;
+
+            IDisposable? inputOwnership = null;
+            IDisposable? outputOwnership = null;
+
+            bool ownershipTransferredToResponse = false;
+
+            var stopwatch = Stopwatch.StartNew();
+
+            string requestId =
+                Activity.Current?.TraceId.ToString()
+                ?? HttpContext.TraceIdentifier;
+
+            void TryDeleteTemporaryFile(
+                string path,
+                string logMessage)
+            {
+                try
+                {
+                    if (System.IO.File.Exists(path))
+                        System.IO.File.Delete(path);
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogWarning(
+                        exception,
+                        "{Message} RequestId: {RequestId}",
+                        logMessage,
+                        requestId);
+                }
+            }
+
+            inputOwnership =
+                _activeFileRegistry.RegisterActiveFile(inputPath);
+
+            try
+            {
+                // Save the uploaded document.
+                await using (var stream = new FileStream(
+                    inputPath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None,
+                    81920,
+                    FileOptions.Asynchronous))
+                {
+                    await file.CopyToAsync(stream, cancellationToken);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // Validate DOC/DOCX before conversion.
+                var validationResult =
+                    _documentFileValidator.Validate(inputPath, extension);
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!validationResult.IsValid)
+                {
+                    _logger.LogWarning(
+                        "Document validation failed. RequestId: {RequestId}, Extension: {Extension}, Reason: {Reason}",
+                        requestId,
+                        extension,
+                        validationResult.ErrorMessage);
+
+                    TryDeleteTemporaryFile(
+                        inputPath,
+                        "Failed to clean invalid document upload.");
+
+                    return BadRequest(
+                        validationResult.ErrorMessage
+                        ?? "The uploaded document is invalid.");
+                }
+
+                _logger.LogInformation(
+                    "Document conversion started. RequestId: {RequestId}, FileSizeBytes: {FileSizeBytes}, Extension: {Extension}",
+                    requestId,
+                    file.Length,
+                    extension);
+
+                // Register ownership of the expected output before conversion.
+                string expectedOutputPath = Path.Combine(
+                    _storagePaths.ConvertedDirectory,
+                    Path.GetFileNameWithoutExtension(inputPath) + ".pdf");
+
+                outputOwnership =
+                    _activeFileRegistry.RegisterActiveFile(expectedOutputPath);
+
+                // Gotenberg handles both DOC and DOCX.
+                outputPath =
+                    await _conversionService.ConvertDocxToPdfAsync(
+                        inputPath,
+                        cancellationToken);
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                stopwatch.Stop();
+
+                _logger.LogInformation(
+                    "Document conversion completed. RequestId: {RequestId}, DurationMs: {DurationMs}",
+                    requestId,
+                    stopwatch.ElapsedMilliseconds);
+
+                // Transfer cleanup responsibility to response completion.
+                Response.OnCompleted(() =>
+                {
+                    try
+                    {
+                        TryDeleteTemporaryFile(
+                            inputPath,
+                            "Failed to clean document upload after response.");
+
+                        if (!string.IsNullOrEmpty(outputPath))
+                        {
+                            TryDeleteTemporaryFile(
+                                outputPath,
+                                "Failed to clean converted PDF after response.");
+                        }
+                    }
+                    finally
+                    {
+                        outputOwnership?.Dispose();
+                        inputOwnership?.Dispose();
+                    }
+
+                    return Task.CompletedTask;
+                });
+
+                ownershipTransferredToResponse = true;
+
+                return PhysicalFile(
+                    Path.GetFullPath(outputPath),
+                    "application/pdf",
+                    documentName + ".pdf");
+            }
+            catch
+            {
+                stopwatch.Stop();
+
+                TryDeleteTemporaryFile(
+                    inputPath,
+                    "Failed to clean document upload after request failure.");
+
+                if (!string.IsNullOrEmpty(outputPath))
+                {
+                    TryDeleteTemporaryFile(
+                        outputPath,
+                        "Failed to clean converted PDF after request failure.");
+                }
+
+                throw;
+            }
+            finally
+            {
+                if (!ownershipTransferredToResponse)
+                {
+                    outputOwnership?.Dispose();
+                    inputOwnership?.Dispose();
+                }
+            }
         }
-    }
+            }
 }
