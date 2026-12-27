@@ -1,6 +1,4 @@
-﻿using System.Net;
-using System.Threading.RateLimiting;
-using Microsoft.AspNetCore.HttpOverrides;
+﻿using System.Threading.RateLimiting;
 using PdfStudioApi.ConversionService;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.RateLimiting;
@@ -232,38 +230,6 @@ builder.Services.AddHttpClient<GotenbergHealthClient>(client =>
     client.Timeout = TimeSpan.FromSeconds(2.5);
 });
 
-builder.Services.AddOptions<ForwardedHeadersOptions>()
-    .Configure<IConfiguration>((options, config) =>
-    {
-        options.ForwardedHeaders =
-            ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-        options.ForwardLimit = 1;
-
-        var configuredProxies = config
-            .GetSection("ForwardedHeaders:KnownProxies")
-            .Get<string[]>() ?? [];
-
-        foreach (string proxy in configuredProxies)
-        {
-            if (IPAddress.TryParse(proxy, out IPAddress? ip))
-            {
-                options.KnownProxies.Add(ip);
-            }
-        }
-
-        var configuredNetworks = config
-            .GetSection("ForwardedHeaders:KnownNetworks")
-            .Get<string[]>() ?? [];
-
-        foreach (string cidr in configuredNetworks)
-        {
-            if (System.Net.IPNetwork.TryParse(cidr, out System.Net.IPNetwork network))
-            {
-                options.KnownIPNetworks.Add(network);
-            }
-        }
-    });
-
 builder.Services.AddCors();
 builder.Services.AddOptions<Microsoft.AspNetCore.Cors.Infrastructure.CorsOptions>()
     .Configure<IConfiguration>((options, config) =>
@@ -414,9 +380,10 @@ app.UseExceptionHandler(exceptionApp =>
     });
 });
 
-app.UseForwardedHeaders();
-
-app.UseHttpsRedirection();
+if (app.Environment.IsDevelopment())
+{
+    app.UseHttpsRedirection();
+}
 
 app.UseRouting();
 
@@ -487,6 +454,8 @@ app.Use(async (context, next) =>
         clientDisconnectedToken,
         deadlineCts.Token);
 
+    context.Items["ClientDisconnectedToken"] = clientDisconnectedToken;
+    context.Items["DeadlineOnlyToken"] = deadlineCts.Token;
     context.RequestAborted = linkedCts.Token;
 
     static async Task WriteDeadlineTimeoutResponseAsync(
@@ -519,6 +488,8 @@ app.Use(async (context, next) =>
                     ["traceId"] = traceId
                 }
             ).ExecuteAsync(context);
+
+            await context.Response.CompleteAsync();
         }
     }
 
@@ -565,6 +536,174 @@ app.Use(async (context, next) =>
 });
 
 app.UseRateLimiter();
+
+// Eagerly parse multipart form for conversion endpoints after rate/concurrency limiting
+// so the linked application deadline token cancels slow uploads during body reading.
+app.Use(async (context, next) =>
+{
+    string? path = context.Request.Path.Value;
+
+    bool isConversionRequest =
+        HttpMethods.IsPost(context.Request.Method) &&
+        (path?.EndsWith(
+             "/docx-to-pdf",
+             StringComparison.OrdinalIgnoreCase) == true ||
+         path?.EndsWith(
+             "/pptx-to-pdf",
+             StringComparison.OrdinalIgnoreCase) == true);
+
+    if (isConversionRequest && context.Request.HasFormContentType)
+    {
+        string traceId = System.Diagnostics.Activity.Current?.TraceId.ToString()
+                         ?? context.TraceIdentifier;
+
+        CancellationToken linkedDeadlineToken = context.RequestAborted;
+        CancellationToken clientToken =
+            context.Items.TryGetValue("ClientDisconnectedToken", out object? clientTokenObj) &&
+            clientTokenObj is CancellationToken ct
+                ? ct
+                : CancellationToken.None;
+        CancellationToken deadlineOnlyToken =
+            context.Items.TryGetValue("DeadlineOnlyToken", out object? deadlineObj) &&
+            deadlineObj is CancellationToken dt
+                ? dt
+                : CancellationToken.None;
+
+        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(clientToken);
+        // Keep Kestrel's original RequestAborted token on ReadFormAsync so deadline expiration
+        // does not trigger Kestrel's mid-read RST before HTTP 504 is flushed.
+        context.RequestAborted = clientToken;
+        Task<IFormCollection> readTask = context.Request.ReadFormAsync(readCts.Token);
+        context.RequestServices.GetService<Action<Task>>()?.Invoke(readTask);
+
+        try
+        {
+            await readTask.WaitAsync(linkedDeadlineToken);
+            context.RequestAborted = linkedDeadlineToken;
+        }
+        catch (OperationCanceledException)
+            when (deadlineOnlyToken.IsCancellationRequested && !clientToken.IsCancellationRequested)
+        {
+            var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
+            logger.LogWarning(
+                "Conversion request exceeded application deadline during multipart upload. RequestId: {RequestId}, Path: {Path}",
+                traceId,
+                context.Request.Path);
+
+            try
+            {
+                if (!context.Response.HasStarted)
+                {
+                    context.Response.Headers.Connection = "close";
+                    context.Response.StatusCode = StatusCodes.Status504GatewayTimeout;
+                    await Results.Problem(
+                        statusCode: StatusCodes.Status504GatewayTimeout,
+                        title: "Request timed out.",
+                        detail: "The conversion request exceeded the maximum allowed processing time.",
+                        extensions: new Dictionary<string, object?> { ["traceId"] = traceId }
+                    ).ExecuteAsync(context);
+                    await context.Response.CompleteAsync();
+                }
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+            {
+                logger.LogDebug(
+                    ex,
+                    "Failed to complete HTTP 504 response after multipart deadline expiry. RequestId: {RequestId}",
+                    traceId);
+            }
+            finally
+            {
+                // Allow the flushed 504 TCP segment to be delivered before cancelling readCts
+                // triggers Kestrel's mid-body socket reset for the unconsumed request stream.
+                await Task.Delay(25);
+                readCts.Cancel();
+                try
+                {
+                    await readTask;
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidDataException)
+                {
+                    // Expected when aborting the in-flight multipart read after flushing 504.
+                }
+            }
+
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            // Genuine client disconnect: ensure readTask is observed before propagating.
+            try
+            {
+                await readTask;
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidDataException)
+            {
+            }
+
+            throw;
+        }
+        catch (BadHttpRequestException badHttpRequest)
+            when (badHttpRequest.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
+            logger.LogWarning(
+                badHttpRequest,
+                "Request payload exceeded configured upload limit. RequestId: {RequestId}, Path: {Path}",
+                traceId,
+                context.Request.Path);
+
+            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            await Results.Problem(
+                statusCode: StatusCodes.Status413PayloadTooLarge,
+                title: "Payload too large.",
+                detail: "The request body exceeds the maximum allowed size.",
+                extensions: new Dictionary<string, object?> { ["traceId"] = traceId }
+            ).ExecuteAsync(context);
+            return;
+        }
+        catch (InvalidDataException invalidData)
+            when (invalidData.Message.StartsWith("Multipart body length limit ", StringComparison.OrdinalIgnoreCase) &&
+                  invalidData.Message.EndsWith(" exceeded.", StringComparison.OrdinalIgnoreCase))
+        {
+            var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
+            logger.LogWarning(
+                invalidData,
+                "Multipart request body exceeded configured upload limit. RequestId: {RequestId}, Path: {Path}",
+                traceId,
+                context.Request.Path);
+
+            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            await Results.Problem(
+                statusCode: StatusCodes.Status413PayloadTooLarge,
+                title: "Payload too large.",
+                detail: "The request body exceeds the maximum allowed size.",
+                extensions: new Dictionary<string, object?> { ["traceId"] = traceId }
+            ).ExecuteAsync(context);
+            return;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException)
+        {
+            var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
+            logger.LogWarning(
+                ex,
+                "Malformed multipart request rejected. RequestId: {RequestId}, Path: {Path}",
+                traceId,
+                context.Request.Path);
+
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid multipart request.",
+                detail: "The request body could not be parsed as a valid multipart form.",
+                extensions: new Dictionary<string, object?> { ["traceId"] = traceId }
+            ).ExecuteAsync(context);
+            return;
+        }
+    }
+
+    await next();
+});
 
 app.MapControllers();
 

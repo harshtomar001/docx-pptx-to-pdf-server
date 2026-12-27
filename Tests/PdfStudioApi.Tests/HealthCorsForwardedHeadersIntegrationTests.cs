@@ -149,10 +149,10 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
     }
 
     [Fact]
-    public async Task ForwardedHttpsRequest_DoesNotProduceRedirectLoop()
+    public async Task ProductionHttpsMiddleware_DoesNotRedirectHttpRequests()
     {
         var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
-        using var factory = CreateFactory(handler);
+        using var factory = CreateFactory(handler, environment: "Production", httpsPort: "7298");
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false
@@ -160,7 +160,6 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
 
         using var request = new HttpRequestMessage(HttpMethod.Get, "/health");
         request.Headers.Add("X-Forwarded-Proto", "https");
-        request.Headers.Add("X-Forwarded-For", "203.0.113.10");
 
         using HttpResponseMessage response = await client.SendAsync(request);
 
@@ -168,13 +167,45 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
         Assert.Null(response.Headers.Location);
     }
 
+    [Fact]
+    public async Task DevelopmentHttpsMiddleware_RedirectsHttpToHttps()
+    {
+        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+        using var factory = CreateFactory(handler, environment: "Development", httpsPort: "7298");
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false
+        });
+
+        using HttpResponseMessage response = await client.GetAsync("/health");
+
+        Assert.Equal(HttpStatusCode.TemporaryRedirect, response.StatusCode);
+        Assert.NotNull(response.Headers.Location);
+        Assert.Equal("https", response.Headers.Location!.Scheme);
+        Assert.Equal(7298, response.Headers.Location.Port);
+    }
+
     private static WebApplicationFactory<Program> CreateFactory(
         StubHealthHandler healthHandler,
-        string[]? allowedOrigins = null)
+        string[]? allowedOrigins = null,
+        string? environment = null,
+        string? httpsPort = null)
     {
         return new WebApplicationFactory<Program>()
             .WithWebHostBuilder(builder =>
             {
+                if (!string.IsNullOrEmpty(environment))
+                {
+                    builder.UseEnvironment(environment);
+                }
+
+                builder.UseSetting("Gotenberg:BaseUrl", "http://localhost:3000");
+
+                if (!string.IsNullOrEmpty(httpsPort))
+                {
+                    builder.UseSetting("HTTPS_PORT", httpsPort);
+                }
+
                 builder.ConfigureAppConfiguration((_, configuration) =>
                 {
                     var settings = new Dictionary<string, string?>
@@ -182,6 +213,11 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
                         ["Gotenberg:BaseUrl"] = "http://localhost:3000",
                         ["Storage:CleanupEnabled"] = "false"
                     };
+
+                    if (!string.IsNullOrEmpty(httpsPort))
+                    {
+                        settings["HTTPS_PORT"] = httpsPort;
+                    }
 
                     if (allowedOrigins is not null)
                     {
