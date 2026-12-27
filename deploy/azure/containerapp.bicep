@@ -10,8 +10,8 @@ param managedEnvironmentId string
 @description('Container image for the .NET 10 PDF Forge API (e.g., ghcr.io/<org>/pdfforge-api:<tag> or <acr>.azurecr.io/pdfforge-api:<tag>).')
 param apiImage string
 
-@description('Pinned Gotenberg LibreOffice container image.')
-param gotenbergImage string = 'gotenberg/gotenberg:9-libreoffice'
+@description('Pinned Gotenberg 9.16.0 LibreOffice container image (immutable digest; linux/amd64).')
+param gotenbergImage string = 'gotenberg/gotenberg@sha256:688e1574bc4506aef9d4b9dafbbbbdee33f5e6e8b8684e212559675f67a38467'
 
 @description('Optional private container registry login server (leave empty for public registries).')
 param registryServer string = ''
@@ -26,22 +26,12 @@ param registryPassword string = ''
 @description('Explicit allowed CORS origins for the web frontend (comma-separated or indexed via deploy parameters). Leave empty to disallow cross-origin browser requests.')
 param corsAllowedOrigins array = []
 
-@description('Optional comma-separated or indexed trusted proxy CIDR networks for ForwardedHeaders (e.g., ACA VNet ingress subnet).')
-param forwardedHeadersKnownNetworks array = []
-
 var useRegistry = !empty(registryServer) && !empty(registryUsername) && !empty(registryPassword)
 
 var corsEnvVars = [
   for (origin, i) in corsAllowedOrigins: {
     name: 'Cors__AllowedOrigins__${i}'
     value: origin
-  }
-]
-
-var forwardedNetworkEnvVars = [
-  for (cidr, i) in forwardedHeadersKnownNetworks: {
-    name: 'ForwardedHeaders__KnownNetworks__${i}'
-    value: cidr
   }
 ]
 
@@ -119,7 +109,7 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json('0.5')
             memory: '1Gi'
           }
-          env: concat(baseApiEnvVars, corsEnvVars, forwardedNetworkEnvVars)
+          env: concat(baseApiEnvVars, corsEnvVars)
           probes: [
             {
               type: 'Startup'

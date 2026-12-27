@@ -12,12 +12,9 @@
       "value": "<REPLACE_WITH_API_IMAGE_TAG>"
     },
     "gotenbergImage": {
-      "value": "gotenberg/gotenberg:9-libreoffice"
+      "value": "gotenberg/gotenberg@sha256:688e1574bc4506aef9d4b9dafbbbbdee33f5e6e8b8684e212559675f67a38467"
     },
     "corsAllowedOrigins": {
-      "value": []
-    },
-    "forwardedHeadersKnownNetworks": {
       "value": []
     }
   }
