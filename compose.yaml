@@ -36,7 +36,7 @@
   # GOTENBERG DOCUMENT CONVERSION ENGINE
   # ==========================================
   gotenberg:
-    image: gotenberg/gotenberg:9-libreoffice
+    image: gotenberg/gotenberg@sha256:688e1574bc4506aef9d4b9dafbbbbdee33f5e6e8b8684e212559675f67a38467
 
     # Local parity with proposed ACA Consumption starting allocation (1.5 vCPU / 3.0 GiB; total 2.0 vCPU / 4.0 GiB, pending benchmarks).
     mem_limit: 3g
