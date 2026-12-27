@@ -81,10 +81,11 @@ public sealed class ConversionConcurrencyIntegrationTests : IDisposable
     [Fact]
     public async Task ConversionConcurrency_EnforcesPermitQueueAndFifoOrder()
     {
-        using var requestA = CreateConversionRequest();
-        using var requestB = CreateConversionRequest();
-        using var requestC = CreateConversionRequest();
-        using var requestD = CreateConversionRequest();
+        string deviceId = Guid.NewGuid().ToString("D");
+        using var requestA = CreateConversionRequest( deviceId);
+        using var requestB = CreateConversionRequest( deviceId);
+        using var requestC = CreateConversionRequest( deviceId);
+        using var requestD = CreateConversionRequest( deviceId);
 
         Task<HttpResponseMessage> taskA =
             _client.SendAsync(requestA);
@@ -159,9 +160,10 @@ public sealed class ConversionConcurrencyIntegrationTests : IDisposable
     [Fact]
     public async Task QueuedRequestCancellation_DoesNotBlockNextRequest()
     {
-        using var requestA = CreateConversionRequest();
-        using var requestB = CreateConversionRequest();
-        using var requestC = CreateConversionRequest();
+        string deviceId = Guid.NewGuid().ToString("D");
+        using var requestA = CreateConversionRequest( deviceId);
+        using var requestB = CreateConversionRequest( deviceId);
+        using var requestC = CreateConversionRequest(deviceId);
 
         using var cancellationSource = new CancellationTokenSource();
 
@@ -223,11 +225,13 @@ public sealed class ConversionConcurrencyIntegrationTests : IDisposable
     // TEST HELPERS
     // ---------------------------------------------------------
 
-    private static HttpRequestMessage CreateConversionRequest()
+    private static HttpRequestMessage CreateConversionRequest(string deviceId)
     {
         var request = new HttpRequestMessage(
             HttpMethod.Post,
             "/PDFStudio/pptx-to-pdf");
+
+        request.Headers.Add("X-Device-ID", deviceId);
 
         var multipart = new MultipartFormDataContent();
 

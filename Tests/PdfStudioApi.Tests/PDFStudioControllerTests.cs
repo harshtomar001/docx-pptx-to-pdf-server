@@ -639,6 +639,124 @@ public sealed class PDFStudioControllerTests:  IDisposable
         Assert.NotNull(outputClaim);
     }
 
+    [Fact]
+    public async Task OversizedPptx_ReturnsPayloadTooLargeAndSkipsConversion()
+    {
+        var fakeService = new FakeConversionService();
+        var controller = CreateController(
+            fakeService,
+            out var storagePaths);
+
+        var uploadDirectory = storagePaths.UploadDirectory;
+        var filesBefore = Directory.GetFiles(uploadDirectory)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("small-buffer"));
+
+        var file = new FormFile(
+            stream,
+            0,
+            UploadLimitsOptions.DefaultMaxFileSizeBytes + 1,
+            "file",
+            "oversized.pptx");
+
+        var result = await controller.ConvertPptxToPdf(file, CancellationToken.None);
+
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, objectResult.StatusCode);
+        var problem = Assert.IsType<ProblemDetails>(objectResult.Value);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, problem.Status);
+        Assert.Equal(0, fakeService.CallCount);
+
+        var filesAfter = Directory.GetFiles(uploadDirectory)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.True(filesBefore.SetEquals(filesAfter));
+    }
+
+    [Fact]
+    public async Task OversizedDocx_ReturnsPayloadTooLargeAndSkipsConversion()
+    {
+        var fakeService = new FakeConversionService();
+        var controller = CreateController(
+            fakeService,
+            out var storagePaths);
+
+        var uploadDirectory = storagePaths.DocumentUploadDirectory;
+        var filesBefore = Directory.GetFiles(uploadDirectory)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("small-buffer"));
+
+        var file = new FormFile(
+            stream,
+            0,
+            UploadLimitsOptions.DefaultMaxFileSizeBytes + 1,
+            "file",
+            "oversized.docx");
+
+        var result = await controller.ConvertDocxToPdf(file, CancellationToken.None);
+
+        var objectResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, objectResult.StatusCode);
+        var problem = Assert.IsType<ProblemDetails>(objectResult.Value);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, problem.Status);
+        Assert.Equal(0, fakeService.CallCount);
+
+        var filesAfter = Directory.GetFiles(uploadDirectory)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.True(filesBefore.SetEquals(filesAfter));
+    }
+
+    [Fact]
+    public async Task ExactLimitPptx_IsNotRejectedBySizeCheck()
+    {
+        var fakeService = new FakeConversionService();
+        var controller = CreateController(fakeService);
+
+        using var stream = CreateValidPptx();
+
+        var file = new FormFile(
+            stream,
+            0,
+            UploadLimitsOptions.DefaultMaxFileSizeBytes,
+            "file",
+            "exact-limit.pptx");
+
+        var result = await controller.ConvertPptxToPdf(file, CancellationToken.None);
+
+        Assert.IsType<PhysicalFileResult>(result);
+        Assert.Equal(1, fakeService.CallCount);
+
+        var responseFeature = Assert.IsType<TestResponseFeature>(
+            controller.HttpContext.Features.Get<IHttpResponseFeature>());
+        await responseFeature.ExecuteOnCompletedAsync();
+    }
+
+    [Fact]
+    public async Task ExactLimitDocx_IsNotRejectedBySizeCheck()
+    {
+        var fakeService = new FakeConversionService();
+        var controller = CreateController(fakeService);
+
+        using var stream = CreateValidDocx();
+
+        var file = new FormFile(
+            stream,
+            0,
+            UploadLimitsOptions.DefaultMaxFileSizeBytes,
+            "file",
+            "exact-limit.docx");
+
+        var result = await controller.ConvertDocxToPdf(file, CancellationToken.None);
+
+        Assert.IsType<PhysicalFileResult>(result);
+        Assert.Equal(1, fakeService.CallCount);
+
+        var responseFeature = Assert.IsType<TestResponseFeature>(
+            controller.HttpContext.Features.Get<IHttpResponseFeature>());
+        await responseFeature.ExecuteOnCompletedAsync();
+    }
+
     private  PDFStudioController CreateController(
         FakeConversionService fakeService)
     {
@@ -683,6 +801,7 @@ public sealed class PDFStudioControllerTests:  IDisposable
         services.AddSingleton<IConversionService>(fakeService);
         services.AddSingleton(storagePaths);
         services.AddSingleton(activeFileRegistry);
+        services.AddSingleton(new UploadLimitsOptions());
 
         var provider = services.BuildServiceProvider();
 

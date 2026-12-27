@@ -19,13 +19,15 @@ namespace PdfStudioApi.Controllers
         private readonly StoragePaths _storagePaths;
         private readonly ActiveFileRegistry _activeFileRegistry;
         private readonly DocumentFileValidator _documentFileValidator;
+        private readonly UploadLimitsOptions _uploadLimits;
 
         public PDFStudioController(IConversionService conversionService,
             ILogger<PDFStudioController> logger,
             PresentationFileValidator fileValidator,
             StoragePaths storagePaths,
             ActiveFileRegistry activeFileRegistry,
-            DocumentFileValidator documentFileValidator)
+            DocumentFileValidator documentFileValidator,
+            UploadLimitsOptions uploadLimits)
         {
 
             _conversionService = conversionService;
@@ -34,6 +36,7 @@ namespace PdfStudioApi.Controllers
             _storagePaths = storagePaths;
             _activeFileRegistry = activeFileRegistry;
             _documentFileValidator = documentFileValidator;
+            _uploadLimits = uploadLimits;
 
         }
 
@@ -53,6 +56,11 @@ namespace PdfStudioApi.Controllers
         {
             if (file == null || file.Length == 0)
                 return BadRequest("No file received");
+
+            if (file.Length > _uploadLimits.MaxFileSizeBytes)
+            {
+                return PayloadTooLargeProblem();
+            }
 
             string extension = Path.GetExtension(file.FileName).ToLowerInvariant();
 
@@ -260,6 +268,11 @@ namespace PdfStudioApi.Controllers
             if (file == null || file.Length == 0)
                 return BadRequest("No file received.");
 
+            if (file.Length > _uploadLimits.MaxFileSizeBytes)
+            {
+                return PayloadTooLargeProblem();
+            }
+
             string extension =
                 Path.GetExtension(file.FileName).ToLowerInvariant();
 
@@ -436,5 +449,24 @@ namespace PdfStudioApi.Controllers
                 }
             }
         }
-            }
+        private ObjectResult PayloadTooLargeProblem()
+        {
+            string traceId =
+                Activity.Current?.TraceId.ToString()
+                ?? HttpContext.TraceIdentifier;
+
+            var problemDetails = new ProblemDetails
+            {
+                Status = StatusCodes.Status413PayloadTooLarge,
+                Title = "Uploaded file is too large.",
+                Detail = $"The uploaded file exceeds the maximum allowed size of {_uploadLimits.MaxFileSizeBytes} bytes.",
+                Extensions =
+                {
+                    ["traceId"] = traceId
+                }
+            };
+
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, problemDetails);
+        }
+    }
 }

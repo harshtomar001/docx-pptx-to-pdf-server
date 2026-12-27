@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "containerAppName": {
+      "value": "pdfforge-api"
+    },
+    "managedEnvironmentId": {
+      "value": "<REPLACE_WITH_ACA_CONSUMPTION_ENVIRONMENT_RESOURCE_ID>"
+    },
+    "apiImage": {
+      "value": "<REPLACE_WITH_API_IMAGE_TAG>"
+    },
+    "gotenbergImage": {
+      "value": "gotenberg/gotenberg:9-libreoffice"
+    },
+    "corsAllowedOrigins": {
+      "value": []
+    },
+    "forwardedHeadersKnownNetworks": {
+      "value": []
+    }
+  }
+}
