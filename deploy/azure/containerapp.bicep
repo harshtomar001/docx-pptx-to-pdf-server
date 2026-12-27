@@ -100,7 +100,6 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
       }
     }
     template: {
-      terminationGracePeriodSeconds: 30
       containers: [
         {
           name: 'api'

@@ -8,7 +8,7 @@ This directory contains the Azure Container Apps (ACA) Consumption deployment te
 
 ## 1. Architecture Overview
 
-- **Plan**: Azure Container Apps Consumption only (no dedicated workload profiles, no NAT Gateway, no private endpoints, no Application Gateway).
+- **Plan**: Azure Container Apps Standard (`environmentMode: 'WorkloadProfiles'`) with Consumption workload profile only (no dedicated workload profiles, no NAT Gateway, no private endpoints, no Application Gateway). Note: `terminationGracePeriodSeconds` is omitted from `containerapp.bicep`.
 - **Single multi-container replica** (`minReplicas: 0`, `maxReplicas: 1`):
   - `api`: `0.5 vCPU` / `1 GiB` RAM, port `8080`, image `ghcr.io/harshtomar001/pdf-forge-api:a63aedf` (or your built GHCR tag).
   - `gotenberg`: `1.5 vCPU` / `3 GiB` RAM, port `3000` (localhost-only, not exposed externally), pinned immutable OCI index digest `gotenberg/gotenberg@sha256:688e1574bc4506aef9d4b9dafbbbbdee33f5e6e8b8684e212559675f67a38467` (Gotenberg `9.16.0`, ACA selects `linux/amd64`).
