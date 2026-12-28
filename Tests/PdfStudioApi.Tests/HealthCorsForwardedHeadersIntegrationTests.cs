@@ -1,11 +1,10 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Http;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using PdfStudioApi.ConversionService;
 using Xunit;
 
@@ -14,70 +13,52 @@ namespace PdfStudioApi.Tests;
 public sealed class HealthCorsForwardedHeadersIntegrationTests
 {
     [Fact]
-    public async Task Health_Returns200_WithoutCallingGotenberg()
+    public async Task Health_Returns200_WithoutCallingReadinessCheck()
     {
-        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
-        using var factory = CreateFactory(handler);
+        var readinessCheck = new StubReadinessCheck(_ => Task.FromResult(true));
+        using var factory = CreateFactory(readinessCheck);
         using var client = factory.CreateClient();
 
         using HttpResponseMessage response = await client.GetAsync("/health");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(0, handler.CallCount);
+        Assert.Equal(0, readinessCheck.CallCount);
     }
 
     [Fact]
-    public async Task Ready_Returns200_WhenGotenbergIsHealthy()
+    public async Task Ready_Returns200_WhenConversionEngineIsReady()
     {
-        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
-        using var factory = CreateFactory(handler);
+        var readinessCheck = new StubReadinessCheck(_ => Task.FromResult(true));
+        using var factory = CreateFactory(readinessCheck);
         using var client = factory.CreateClient();
 
         using HttpResponseMessage response = await client.GetAsync("/ready");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(1, handler.CallCount);
+        Assert.Equal(1, readinessCheck.CallCount);
     }
 
     [Fact]
-    public async Task Ready_Returns503_WhenGotenbergIsUnavailable_WithoutLeakingDetails()
+    public async Task Ready_Returns503_WhenConversionEngineIsNotReady_WithoutLeakingDetails()
     {
-        const string internalError = "Connection refused to internal-gotenberg-secret:3000";
-        var handler = new StubHealthHandler(_ => throw new HttpRequestException(internalError));
-        using var factory = CreateFactory(handler);
+        var readinessCheck = new StubReadinessCheck(_ => Task.FromResult(false));
+        using var factory = CreateFactory(readinessCheck);
         using var client = factory.CreateClient();
 
         using HttpResponseMessage response = await client.GetAsync("/ready");
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         string body = await response.Content.ReadAsStringAsync();
-        Assert.DoesNotContain(internalError, body, StringComparison.Ordinal);
-        Assert.DoesNotContain("HttpRequestException", body, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Ready_Returns503_WhenGotenbergTimesOut()
-    {
-        var handler = new StubHealthHandler(async cancellationToken =>
-        {
-            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
-            return new HttpResponseMessage(HttpStatusCode.OK);
-        });
-
-        using var factory = CreateFactory(handler);
-        using var client = factory.CreateClient();
-
-        using HttpResponseMessage response = await client.GetAsync("/ready");
-
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.DoesNotContain("soffice", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("StackTrace", body, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public async Task Cors_AllowedOrigin_ReceivesAllowOriginHeaderWithoutCredentials()
     {
         const string allowedOrigin = "https://app.pdfforge.example";
-        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
-        using var factory = CreateFactory(handler, allowedOrigins: [allowedOrigin]);
+        var readinessCheck = new StubReadinessCheck(_ => Task.FromResult(true));
+        using var factory = CreateFactory(readinessCheck, allowedOrigins: [allowedOrigin]);
         using var client = factory.CreateClient();
 
         using var request = new HttpRequestMessage(HttpMethod.Get, "/health");
@@ -94,8 +75,8 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
     [Fact]
     public async Task Cors_UnapprovedOrigin_DoesNotReceiveAllowOriginHeader()
     {
-        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
-        using var factory = CreateFactory(handler, allowedOrigins: ["https://app.pdfforge.example"]);
+        var readinessCheck = new StubReadinessCheck(_ => Task.FromResult(true));
+        using var factory = CreateFactory(readinessCheck, allowedOrigins: ["https://app.pdfforge.example"]);
         using var client = factory.CreateClient();
 
         using var request = new HttpRequestMessage(HttpMethod.Get, "/health");
@@ -111,8 +92,8 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
     public async Task Cors_PreflightOptions_SucceedsForApprovedOrigin_WithoutDeviceId()
     {
         const string allowedOrigin = "https://app.pdfforge.example";
-        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
-        using var factory = CreateFactory(handler, allowedOrigins: [allowedOrigin]);
+        var readinessCheck = new StubReadinessCheck(_ => Task.FromResult(true));
+        using var factory = CreateFactory(readinessCheck, allowedOrigins: [allowedOrigin]);
         using var client = factory.CreateClient();
 
         using var request = new HttpRequestMessage(HttpMethod.Options, "/PDFStudio/pptx-to-pdf");
@@ -135,8 +116,8 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
     public async Task ConversionRequest_StillRequiresValidDeviceId_WithCorsConfigured()
     {
         const string allowedOrigin = "https://app.pdfforge.example";
-        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
-        using var factory = CreateFactory(handler, allowedOrigins: [allowedOrigin]);
+        var readinessCheck = new StubReadinessCheck(_ => Task.FromResult(true));
+        using var factory = CreateFactory(readinessCheck, allowedOrigins: [allowedOrigin]);
         using var client = factory.CreateClient();
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "/PDFStudio/pptx-to-pdf");
@@ -151,8 +132,8 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
     [Fact]
     public async Task ProductionHttpsMiddleware_DoesNotRedirectHttpRequests()
     {
-        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
-        using var factory = CreateFactory(handler, environment: "Production", httpsPort: "7298");
+        var readinessCheck = new StubReadinessCheck(_ => Task.FromResult(true));
+        using var factory = CreateFactory(readinessCheck, environment: "Production", httpsPort: "7298");
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false
@@ -170,8 +151,8 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
     [Fact]
     public async Task DevelopmentHttpsMiddleware_RedirectsHttpToHttps()
     {
-        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
-        using var factory = CreateFactory(handler, environment: "Development", httpsPort: "7298");
+        var readinessCheck = new StubReadinessCheck(_ => Task.FromResult(true));
+        using var factory = CreateFactory(readinessCheck, environment: "Development", httpsPort: "7298");
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false
@@ -186,7 +167,7 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
     }
 
     private static WebApplicationFactory<Program> CreateFactory(
-        StubHealthHandler healthHandler,
+        StubReadinessCheck readinessCheck,
         string[]? allowedOrigins = null,
         string? environment = null,
         string? httpsPort = null)
@@ -199,8 +180,6 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
                     builder.UseEnvironment(environment);
                 }
 
-                builder.UseSetting("Gotenberg:BaseUrl", "http://localhost:3000");
-
                 if (!string.IsNullOrEmpty(httpsPort))
                 {
                     builder.UseSetting("HTTPS_PORT", httpsPort);
@@ -210,7 +189,6 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
                 {
                     var settings = new Dictionary<string, string?>
                     {
-                        ["Gotenberg:BaseUrl"] = "http://localhost:3000",
                         ["Storage:CleanupEnabled"] = "false"
                     };
 
@@ -232,34 +210,25 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
 
                 builder.ConfigureServices(services =>
                 {
-                    services.Configure<HttpClientFactoryOptions>(
-                        nameof(GotenbergHealthClient),
-                        options =>
-                        {
-                            options.HttpMessageHandlerBuilderActions.Add(builder =>
-                            {
-                                builder.PrimaryHandler = healthHandler;
-                            });
-                        });
+                    services.RemoveAll<IConversionReadinessCheck>();
+                    services.AddSingleton<IConversionReadinessCheck>(readinessCheck);
                 });
             });
     }
 
-    private sealed class StubHealthHandler : HttpMessageHandler
+    private sealed class StubReadinessCheck : IConversionReadinessCheck
     {
-        private readonly Func<CancellationToken, Task<HttpResponseMessage>> _responder;
+        private readonly Func<CancellationToken, Task<bool>> _responder;
         private int _callCount;
 
         public int CallCount => Volatile.Read(ref _callCount);
 
-        public StubHealthHandler(Func<CancellationToken, Task<HttpResponseMessage>> responder)
+        public StubReadinessCheck(Func<CancellationToken, Task<bool>> responder)
         {
             _responder = responder;
         }
 
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken)
+        public Task<bool> IsReadyAsync(CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _callCount);
             return _responder(cancellationToken);

@@ -85,8 +85,6 @@ namespace PdfStudioApi.Controllers
 
             var stopwatch = Stopwatch.StartNew();
 
-
-
             string requestId =
                 Activity.Current?.TraceId.ToString() ?? HttpContext.TraceIdentifier;
 
@@ -376,7 +374,7 @@ namespace PdfStudioApi.Controllers
                 outputOwnership =
                     _activeFileRegistry.RegisterActiveFile(expectedOutputPath);
 
-                // Gotenberg handles both DOC and DOCX.
+                // Convert DOC/DOCX to PDF via LibreOffice.
                 outputPath =
                     await _conversionService.ConvertDocxToPdfAsync(
                         inputPath,

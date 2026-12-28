@@ -8,17 +8,20 @@ public sealed class TemporaryFileCleanupService : BackgroundService
     private readonly StorageOptions _storageOptions;
     private readonly StoragePaths _storagePaths;
     private readonly ActiveFileRegistry _activeFileRegistry;
+    private readonly LibreOfficeOptions? _libreOfficeOptions;
     private readonly ILogger<TemporaryFileCleanupService> _logger;
 
     public TemporaryFileCleanupService(
         StorageOptions storageOptions,
         StoragePaths storagePaths,
         ActiveFileRegistry activeFileRegistry,
-        ILogger<TemporaryFileCleanupService> logger)
+        ILogger<TemporaryFileCleanupService> logger,
+        LibreOfficeOptions? libreOfficeOptions = null)
     {
         _storageOptions = storageOptions;
         _storagePaths = storagePaths;
         _activeFileRegistry = activeFileRegistry;
+        _libreOfficeOptions = libreOfficeOptions;
         _logger = logger;
     }
 
@@ -111,7 +114,79 @@ public sealed class TemporaryFileCleanupService : BackgroundService
                 "Failed to clean temporary document uploads.");
         }
 
+        if (_libreOfficeOptions is not null)
+        {
+            try
+            {
+                CleanupOrphanedLibreOfficeProfiles(
+                    _libreOfficeOptions.ResolveProfileRootDirectory(),
+                    cancellationToken);
+            }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(
+                    exception,
+                    "Failed to clean orphaned LibreOffice profile directories.");
+            }
+        }
+
         return Task.CompletedTask;
+    }
+
+    private void CleanupOrphanedLibreOfficeProfiles(
+        string profileRoot,
+        CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(profileRoot))
+            return;
+
+        var rootAttributes = File.GetAttributes(profileRoot);
+        if ((rootAttributes & FileAttributes.ReparsePoint) != 0)
+            return;
+
+        DateTime cutoff = DateTime.UtcNow.AddHours(-_storageOptions.MinimumFileAgeHours);
+
+        foreach (string dir in Directory.EnumerateDirectories(profileRoot, "*", SearchOption.TopDirectoryOnly))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                var attrs = File.GetAttributes(dir);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    continue;
+
+                string name = Path.GetFileName(dir);
+                if (!Guid.TryParseExact(name, "N", out _))
+                    continue;
+
+                var info = new DirectoryInfo(dir);
+                if (!info.Exists || info.LastWriteTimeUtc > cutoff)
+                    continue;
+
+                Directory.Delete(dir, recursive: true);
+
+                _logger.LogInformation(
+                    "Deleted orphaned LibreOffice profile directory: {Directory}",
+                    dir);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Could not inspect or delete orphaned LibreOffice profile: {Directory}",
+                    dir);
+            }
+        }
     }
 
     private void CleanupDirectory(

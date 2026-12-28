@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: pdfforge-render-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile.render
+    branch: render-backend
+    # Initial target: free (512 MB RAM, 0.1 CPU). For large or image-heavy
+    # documents, upgrade to a plan with >= 2 GB RAM (e.g. standard).
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: LibreOffice__ExecutablePath
+        value: soffice
+      - key: LibreOffice__TimeoutSeconds
+        value: "180"
+      - key: LibreOffice__ProfileRootDirectory
+        value: /tmp/PdfStudioLibreOffice
+      - key: UploadLimits__MaxFileSizeBytes
+        value: "136314880"
+      - key: UploadLimits__MaxRequestBodySizeBytes
+        value: "138412032"
+      - key: ConversionLimits__MaxGeneratedPdfSizeBytes
+        value: "104857600"
+      - key: Concurrency__PermitLimit
+        value: "1"
+      - key: Concurrency__QueueLimit
+        value: "2"
+      - key: ConversionTimeout__RequestDeadlineSeconds
+        value: "180"

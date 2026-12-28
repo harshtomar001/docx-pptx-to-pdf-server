@@ -1,0 +1,55 @@
+# ==========================================
+# STAGE 1: BUILD
+# ==========================================
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+
+WORKDIR /src
+
+COPY ["PdfStudioApi.csproj", "./"]
+
+RUN dotnet restore "PdfStudioApi.csproj"
+
+COPY . .
+
+RUN dotnet publish "PdfStudioApi.csproj" \
+    -c Release \
+    -o /app/publish \
+    --no-restore
+
+
+# ==========================================
+# STAGE 2: RUNTIME (.NET 10 + LibreOffice)
+# ==========================================
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libreoffice-writer \
+        libreoffice-impress \
+        libreoffice-common \
+        fonts-liberation \
+        fonts-dejavu-core \
+        fonts-noto-core \
+        fontconfig \
+        ca-certificates \
+    && fc-cache -f \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY --from=build /app/publish .
+
+RUN mkdir -p /app/uploadPPT /app/uploadDOC /app/convertedPDF /tmp/PdfStudioLibreOffice \
+    && chown -R $APP_UID /app /tmp/PdfStudioLibreOffice \
+    && chmod 1777 /tmp
+
+ENV ASPNETCORE_ENVIRONMENT=Production
+ENV LibreOffice__ExecutablePath=soffice
+ENV LibreOffice__TimeoutSeconds=180
+ENV LibreOffice__ProfileRootDirectory=/tmp/PdfStudioLibreOffice
+ENV PORT=10000
+
+EXPOSE 10000
+
+USER $APP_UID
+
+ENTRYPOINT ["/bin/sh", "-c", "export ASPNETCORE_HTTP_PORTS=${PORT:-10000}; exec dotnet PdfStudioApi.dll"]

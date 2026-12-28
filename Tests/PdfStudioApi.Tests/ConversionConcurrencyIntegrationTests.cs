@@ -42,8 +42,6 @@ public sealed class ConversionConcurrencyIntegrationTests : IDisposable
                 {
                     var settings = new Dictionary<string, string?>
                     {
-                        ["Gotenberg:BaseUrl"] = "http://localhost:3000",
-
                         ["Storage:UploadDirectory"] = uploadDirectory,
                         ["Storage:ConvertedDirectory"] = convertedDirectory,
                         ["Storage:DocumentUploadDirectory"] = documentDirectory,

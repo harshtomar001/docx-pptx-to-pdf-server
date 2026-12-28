@@ -122,13 +122,13 @@ builder.Services.AddSingleton(storagePaths);
 builder.Services.AddSingleton<ActiveFileRegistry>();
 builder.Services.AddHostedService<TemporaryFileCleanupService>();
 
-var gotenbergOptions = builder.Configuration
-    .GetSection(GotenbergOptions.SectionName)
-    .Get<GotenbergOptions>() ?? new GotenbergOptions();
+var libreOfficeOptions = builder.Configuration
+    .GetSection(LibreOfficeOptions.SectionName)
+    .Get<LibreOfficeOptions>() ?? new LibreOfficeOptions();
 
-gotenbergOptions.Validate();
+libreOfficeOptions.Validate();
 
-builder.Services.AddSingleton(gotenbergOptions);
+builder.Services.AddSingleton(libreOfficeOptions);
 
 
 var concurrencyOptions = builder.Configuration
@@ -207,28 +207,8 @@ builder.Services.AddRateLimiter(options =>
     };
 });
 
-builder.Services.AddHttpClient<IConversionService, GotenbergConversionService>((sp, client) =>
-{
-    string? baseUrl = builder.Configuration["Gotenberg:BaseUrl"];
-
-    if (string.IsNullOrWhiteSpace(baseUrl))
-    {
-        throw new InvalidOperationException(
-            "Gotenberg:BaseUrl configuration is missing."
-        );
-    }
-
-    var timeoutOptions = sp.GetRequiredService<ConversionTimeoutOptions>();
-
-    client.BaseAddress = new Uri(gotenbergOptions.BaseUrl);
-    client.Timeout = TimeSpan.FromSeconds(timeoutOptions.RequestDeadlineSeconds);
-});
-
-builder.Services.AddHttpClient<GotenbergHealthClient>(client =>
-{
-    client.BaseAddress = new Uri(gotenbergOptions.BaseUrl);
-    client.Timeout = TimeSpan.FromSeconds(2.5);
-});
+builder.Services.AddSingleton<IConversionService, LibreOfficeConversionService>();
+builder.Services.AddSingleton<IConversionReadinessCheck, LibreOfficeReadinessCheck>();
 
 builder.Services.AddCors();
 builder.Services.AddOptions<Microsoft.AspNetCore.Cors.Infrastructure.CorsOptions>()
@@ -710,12 +690,12 @@ app.MapControllers();
 app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 
 app.MapGet("/ready", async (
-    GotenbergHealthClient healthClient,
+    IConversionReadinessCheck readinessCheck,
     CancellationToken cancellationToken) =>
 {
-    bool isHealthy = await healthClient.IsHealthyAsync(cancellationToken);
+    bool isReady = await readinessCheck.IsReadyAsync(cancellationToken);
 
-    if (!isHealthy)
+    if (!isReady)
     {
         return Results.Problem(
             statusCode: StatusCodes.Status503ServiceUnavailable,

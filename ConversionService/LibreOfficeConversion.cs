@@ -6,25 +6,24 @@ namespace PdfStudioApi.ConversionService;
 
 public sealed class LibreOfficeConversionService : IConversionService
 {
-    private const int DefaultTimeoutSeconds = 180;
     private const int BufferSize = 81920;
     private const string PdfSignature = "%PDF-";
 
     private readonly StoragePaths _storagePaths;
     private readonly ConversionLimitsOptions _conversionLimits;
+    private readonly LibreOfficeOptions _libreOfficeOptions;
     private readonly ILogger<LibreOfficeConversionService> _logger;
-    private readonly IConfiguration _configuration;
 
     public LibreOfficeConversionService(
         StoragePaths storagePaths,
         ConversionLimitsOptions conversionLimits,
-        ILogger<LibreOfficeConversionService> logger,
-        IConfiguration configuration)
+        LibreOfficeOptions libreOfficeOptions,
+        ILogger<LibreOfficeConversionService> logger)
     {
         _storagePaths = storagePaths;
         _conversionLimits = conversionLimits;
+        _libreOfficeOptions = libreOfficeOptions;
         _logger = logger;
-        _configuration = configuration;
     }
 
     public Task<string> ConvertPptxToPdfAsync(
@@ -33,7 +32,7 @@ public sealed class LibreOfficeConversionService : IConversionService
     {
         return ConvertOfficeToPdfAsync(
             inputPath,
-            new[] { ".ppt", ".pptx" },
+            [".ppt", ".pptx"],
             cancellationToken);
     }
 
@@ -43,7 +42,7 @@ public sealed class LibreOfficeConversionService : IConversionService
     {
         return ConvertOfficeToPdfAsync(
             inputPath,
-            new[] { ".doc", ".docx" },
+            [".doc", ".docx"],
             cancellationToken);
     }
 
@@ -70,46 +69,28 @@ public sealed class LibreOfficeConversionService : IConversionService
                 inputPath);
         }
 
-        string extension =
-            Path.GetExtension(inputPath).ToLowerInvariant();
+        string extension = Path.GetExtension(inputPath).ToLowerInvariant();
 
-        if (!supportedExtensions.Contains(
-                extension,
-                StringComparer.OrdinalIgnoreCase))
+        if (!supportedExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
         {
             throw new NotSupportedException(
                 $"The file extension '{extension}' is not supported.");
         }
 
         string outputDirectory = _storagePaths.ConvertedDirectory;
-
         Directory.CreateDirectory(outputDirectory);
 
-        string fileName =
-            Path.GetFileNameWithoutExtension(inputPath);
+        string fileName = Path.GetFileNameWithoutExtension(inputPath);
+        string outputPdfPath = Path.Combine(outputDirectory, fileName + ".pdf");
 
-        string outputPdfPath = Path.Combine(
-            outputDirectory,
-            fileName + ".pdf");
+        _libreOfficeOptions.Validate();
+        string executablePath = _libreOfficeOptions.ResolveExecutablePath();
+        int timeoutSeconds = _libreOfficeOptions.TimeoutSeconds;
 
-        string executablePath = GetLibreOfficeExecutable();
+        string profileRoot = _libreOfficeOptions.ResolveProfileRootDirectory();
+        Directory.CreateDirectory(profileRoot);
 
-        int timeoutSeconds =
-            _configuration.GetValue<int?>(
-                "LibreOffice:TimeoutSeconds")
-            ?? DefaultTimeoutSeconds;
-
-        if (timeoutSeconds <= 0)
-        {
-            throw new InvalidOperationException(
-                "LibreOffice timeout must be greater than zero.");
-        }
-
-        string profileDirectory = Path.Combine(
-            Path.GetTempPath(),
-            "PdfStudioLibreOffice",
-            Guid.NewGuid().ToString("N"));
-
+        string profileDirectory = Path.Combine(profileRoot, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profileDirectory);
 
         var stopwatch = Stopwatch.StartNew();
@@ -128,15 +109,14 @@ public sealed class LibreOfficeConversionService : IConversionService
                 RedirectStandardError = true
             };
 
-            // Isolated LibreOffice profile prevents concurrent
-            // conversions from sharing the same user profile.
-            string profileUri =
-                new Uri(profileDirectory + Path.DirectorySeparatorChar)
-                    .AbsoluteUri;
+            // Keep HOME and TMPDIR inside the per-conversion directory so non-root
+            // container runs never fail trying to write to an unwritable home directory.
+            startInfo.Environment["HOME"] = profileDirectory;
+            startInfo.Environment["TMPDIR"] = profileDirectory;
 
-            startInfo.ArgumentList.Add(
-                $"-env:UserInstallation={profileUri}");
-
+            // Isolated LibreOffice profile prevents concurrent conversions from sharing state.
+            string profileUri = new Uri(profileDirectory + Path.DirectorySeparatorChar).AbsoluteUri;
+            startInfo.ArgumentList.Add($"-env:UserInstallation={profileUri}");
             startInfo.ArgumentList.Add("--headless");
             startInfo.ArgumentList.Add("--nologo");
             startInfo.ArgumentList.Add("--nodefault");
@@ -147,39 +127,26 @@ public sealed class LibreOfficeConversionService : IConversionService
             startInfo.ArgumentList.Add(outputDirectory);
             startInfo.ArgumentList.Add(inputPath);
 
-            using var process = new Process
-            {
-                StartInfo = startInfo
-            };
+            using var process = new Process { StartInfo = startInfo };
 
             _logger.LogInformation(
-                "LibreOffice conversion started. File: {FileName}, " +
-                "Extension: {Extension}",
+                "LibreOffice conversion started. File: {FileName}, Extension: {Extension}",
                 Path.GetFileName(inputPath),
                 extension);
 
             if (!process.Start())
             {
-                throw new InvalidOperationException(
-                    "LibreOffice process could not be started.");
+                throw new InvalidOperationException("LibreOffice process could not be started.");
             }
 
-            // Drain both redirected streams concurrently to prevent
-            // process deadlocks caused by full output buffers.
-            Task<string> stdoutTask =
-                process.StandardOutput.ReadToEndAsync();
+            // Drain both redirected streams concurrently to prevent pipe buffer deadlocks.
+            Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
 
-            Task<string> stderrTask =
-                process.StandardError.ReadToEndAsync();
-
-            using var timeoutCts =
-                new CancellationTokenSource(
-                    TimeSpan.FromSeconds(timeoutSeconds));
-
-            using var linkedCts =
-                CancellationTokenSource.CreateLinkedTokenSource(
-                    cancellationToken,
-                    timeoutCts.Token);
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                timeoutCts.Token);
 
             try
             {
@@ -201,21 +168,20 @@ public sealed class LibreOfficeConversionService : IConversionService
 
                 try
                 {
-                    await process.WaitForExitAsync(
-                        CancellationToken.None);
+                    using var exitWaitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await process.WaitForExitAsync(exitWaitCts.Token);
                 }
                 catch
                 {
                     // Preserve the original cancellation or timeout.
                 }
 
-                await Task.WhenAll(stdoutTask, stderrTask);
+                await Task.WhenAny(Task.WhenAll(stdoutTask, stderrTask), Task.Delay(1000, CancellationToken.None));
 
                 cancellationToken.ThrowIfCancellationRequested();
 
                 throw new TimeoutException(
-                    $"LibreOffice conversion exceeded " +
-                    $"{timeoutSeconds} seconds.");
+                    $"LibreOffice conversion exceeded {timeoutSeconds} seconds.");
             }
 
             string stdout = await stdoutTask;
@@ -224,36 +190,30 @@ public sealed class LibreOfficeConversionService : IConversionService
             if (process.ExitCode != 0)
             {
                 _logger.LogWarning(
-                    "LibreOffice exited unsuccessfully. ExitCode: {ExitCode}, " +
-                    "Error: {Error}",
+                    "LibreOffice exited unsuccessfully. ExitCode: {ExitCode}, Error: {Error}",
                     process.ExitCode,
                     Truncate(stderr, 2000));
 
                 throw new InvalidOperationException(
-                    $"LibreOffice conversion failed with exit code " +
-                    $"{process.ExitCode}.");
+                    $"LibreOffice conversion failed with exit code {process.ExitCode}.");
             }
 
             if (!File.Exists(outputPdfPath))
             {
                 _logger.LogWarning(
-                    "LibreOffice did not generate the expected PDF. " +
-                    "Output: {Output}",
+                    "LibreOffice did not generate the expected PDF. Output: {Output}",
                     Truncate(stdout, 1000));
 
                 throw new InvalidOperationException(
                     "LibreOffice completed without generating the expected PDF.");
             }
 
-            await ValidateGeneratedPdfAsync(
-                outputPdfPath,
-                cancellationToken);
+            await ValidateGeneratedPdfAsync(outputPdfPath, cancellationToken);
 
             stopwatch.Stop();
 
             _logger.LogInformation(
-                "LibreOffice conversion completed. File: {FileName}, " +
-                "DurationMs: {DurationMs}, OutputSizeBytes: {OutputSizeBytes}",
+                "LibreOffice conversion completed. File: {FileName}, DurationMs: {DurationMs}, OutputSizeBytes: {OutputSizeBytes}",
                 Path.GetFileName(inputPath),
                 stopwatch.ElapsedMilliseconds,
                 new FileInfo(outputPdfPath).Length);
@@ -286,9 +246,7 @@ public sealed class LibreOfficeConversionService : IConversionService
             {
                 if (Directory.Exists(profileDirectory))
                 {
-                    Directory.Delete(
-                        profileDirectory,
-                        recursive: true);
+                    Directory.Delete(profileDirectory, recursive: true);
                 }
             }
             catch (Exception cleanupException)
@@ -312,8 +270,7 @@ public sealed class LibreOfficeConversionService : IConversionService
                 "LibreOffice generated an empty or invalid PDF.");
         }
 
-        if (fileInfo.Length >
-            _conversionLimits.MaxGeneratedPdfSizeBytes)
+        if (fileInfo.Length > _conversionLimits.MaxGeneratedPdfSizeBytes)
         {
             throw new InvalidOperationException(
                 "Generated PDF exceeded the configured size limit.");
@@ -328,52 +285,14 @@ public sealed class LibreOfficeConversionService : IConversionService
             FileOptions.Asynchronous);
 
         byte[] signature = new byte[5];
-
-        await stream.ReadExactlyAsync(
-            signature,
-            cancellationToken);
+        await stream.ReadExactlyAsync(signature, cancellationToken);
 
         string header = Encoding.ASCII.GetString(signature);
-
-        if (!string.Equals(
-                header,
-                PdfSignature,
-                StringComparison.Ordinal))
+        if (!string.Equals(header, PdfSignature, StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
                 "Generated file does not contain a valid PDF signature.");
         }
-    }
-
-    private string GetLibreOfficeExecutable()
-    {
-        string? configuredPath =
-            _configuration["LibreOffice:ExecutablePath"];
-
-        if (!string.IsNullOrWhiteSpace(configuredPath))
-        {
-            return configuredPath;
-        }
-
-        if (OperatingSystem.IsWindows())
-        {
-            string windowsPath =
-                Path.Combine(
-                    Environment.GetFolderPath(
-                        Environment.SpecialFolder.ProgramFiles),
-                    "LibreOffice",
-                    "program",
-                    "soffice.com");
-
-            if (File.Exists(windowsPath))
-            {
-                return windowsPath;
-            }
-
-            return "soffice.com";
-        }
-
-        return "soffice";
     }
 
     private static string Truncate(string value, int maximumLength)
@@ -383,8 +302,6 @@ public sealed class LibreOfficeConversionService : IConversionService
             return string.Empty;
         }
 
-        return value.Length <= maximumLength
-            ? value
-            : value[..maximumLength];
+        return value.Length <= maximumLength ? value : value[..maximumLength];
     }
 }
