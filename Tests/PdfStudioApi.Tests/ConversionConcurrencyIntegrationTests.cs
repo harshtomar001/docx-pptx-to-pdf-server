@@ -50,6 +50,12 @@ public sealed class ConversionConcurrencyIntegrationTests : IDisposable
 
                         ["Storage:CleanupEnabled"] = "false",
 
+                        ["Auth:AllowLegacyDeviceIdFallback"] = "true",
+                        ["Auth:LegacyFallbackStartedAtUtc"] = DateTimeOffset.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                        ["Auth:LegacyFallbackCutoffUtc"] = DateTimeOffset.UtcNow.AddDays(14).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                        ["Auth:LegacyDevicePermitLimitPerMinute"] = "10",
+                        ["Auth:LegacyGlobalPermitLimitPerMinute"] = "20",
+
                         ["Concurrency:PermitLimit"] = "1",
                         ["Concurrency:QueueLimit"] = "2"
                     };

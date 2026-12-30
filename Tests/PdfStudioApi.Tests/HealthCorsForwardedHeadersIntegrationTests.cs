@@ -132,6 +132,47 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
     }
 
     [Fact]
+    public async Task Cors_PreflightOptions_SucceedsForApprovedOrigin_WithAuthorizationAndContentType()
+    {
+        const string allowedOrigin = "https://app.pdfforge.example";
+        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+        using var factory = CreateFactory(handler, allowedOrigins: [allowedOrigin]);
+        using var client = factory.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Options, "/PDFStudio/docx-to-pdf");
+        request.Headers.Add("Origin", allowedOrigin);
+        request.Headers.Add("Access-Control-Request-Method", "POST");
+        request.Headers.Add("Access-Control-Request-Headers", "Authorization, Content-Type");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.True(response.Headers.TryGetValues("Access-Control-Allow-Origin", out var originValues));
+        Assert.Contains(allowedOrigin, originValues);
+        Assert.True(response.Headers.TryGetValues("Access-Control-Allow-Headers", out var headerValues));
+        string allowedHeaders = string.Join(",", headerValues);
+        Assert.Contains("Authorization", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Content-Type", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Cors_PreflightOptions_DisallowedOrigin_DoesNotReceiveAllowOriginHeader()
+    {
+        var handler = new StubHealthHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+        using var factory = CreateFactory(handler, allowedOrigins: ["https://app.pdfforge.example"]);
+        using var client = factory.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Options, "/PDFStudio/docx-to-pdf");
+        request.Headers.Add("Origin", "https://evil.example");
+        request.Headers.Add("Access-Control-Request-Method", "POST");
+        request.Headers.Add("Access-Control-Request-Headers", "Authorization, Content-Type");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
+    }
+
+    [Fact]
     public async Task ConversionRequest_StillRequiresValidDeviceId_WithCorsConfigured()
     {
         const string allowedOrigin = "https://app.pdfforge.example";
@@ -145,7 +186,7 @@ public sealed class HealthCorsForwardedHeadersIntegrationTests
 
         using HttpResponseMessage response = await client.SendAsync(request);
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [Fact]

@@ -517,6 +517,11 @@ public sealed class RequestDeadlineIntegrationTests : IDisposable
                         ["Storage:ConvertedDirectory"] = convertedDirectory,
                         ["Storage:DocumentUploadDirectory"] = documentDirectory,
                         ["Storage:CleanupEnabled"] = "false",
+                        ["Auth:AllowLegacyDeviceIdFallback"] = "true",
+                        ["Auth:LegacyFallbackStartedAtUtc"] = DateTimeOffset.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                        ["Auth:LegacyFallbackCutoffUtc"] = DateTimeOffset.UtcNow.AddDays(14).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                        ["Auth:LegacyDevicePermitLimitPerMinute"] = "20",
+                        ["Auth:LegacyGlobalPermitLimitPerMinute"] = "50",
                         ["Concurrency:PermitLimit"] = permitLimit.ToString(),
                         ["Concurrency:QueueLimit"] = queueLimit.ToString(),
                         ["ConversionTimeout:RequestDeadlineSeconds"] =

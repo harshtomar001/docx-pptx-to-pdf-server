@@ -7,7 +7,7 @@ param containerAppName string = 'pdfforge-api'
 @description('Resource ID of an existing Consumption-only Azure Container Apps Managed Environment.')
 param managedEnvironmentId string
 
-@description('Container image for the .NET 10 PDF Forge API (e.g., ghcr.io/<org>/pdfforge-api:<tag> or <acr>.azurecr.io/pdfforge-api:<tag>).')
+@description('Immutable .NET 10 PDF Forge API image reference using a full @sha256 digest.')
 param apiImage string
 
 @description('Pinned Gotenberg 9.16.0 LibreOffice container image (immutable digest; linux/amd64).')
@@ -25,6 +25,34 @@ param registryPassword string = ''
 
 @description('Explicit allowed CORS origins for the web frontend (comma-separated or indexed via deploy parameters). Leave empty to disallow cross-origin browser requests.')
 param corsAllowedOrigins array = []
+
+@description('Firebase project ID used to validate JWT issuer and audience.')
+param firebaseProjectId string = 'pdfstudio-e6658'
+
+@description('Fail-closed legacy X-Device-ID compatibility toggle for existing Android clients during bounded migration. Must remain false unless explicitly approved by the owner.')
+param allowLegacyDeviceIdFallback bool = false
+
+@description('Owner-approved ISO-8601 UTC migration start timestamp ending in Z. Leave empty by default; legacy compatibility fails closed without a valid bounded window.')
+param legacyFallbackStartedAtUtc string = ''
+
+@description('Explicit ISO-8601 UTC cutoff timestamp ending in Z (e.g., 2027-02-15T00:00:00Z) after which legacy compatibility automatically expires. Leave empty by default.')
+param legacyFallbackCutoffUtc string = ''
+
+@minValue(1)
+@description('Maximum authenticated Firebase UID requests per minute.')
+param authenticatedPermitLimitPerMinute int = 5
+
+@minValue(1)
+@description('Maximum legacy requests per validated device ID per minute.')
+param legacyDevicePermitLimitPerMinute int = 2
+
+@minValue(1)
+@description('Maximum total legacy requests per minute across all device IDs.')
+param legacyGlobalPermitLimitPerMinute int = 10
+
+@minValue(1)
+@description('Maximum conversion requests per connecting IP per minute before authentication.')
+param preAuthIpPermitLimitPerMinute int = 30
 
 var useRegistry = !empty(registryServer) && !empty(registryUsername) && !empty(registryPassword)
 
@@ -59,6 +87,38 @@ var baseApiEnvVars = [
   {
     name: 'ConversionTimeout__RequestDeadlineSeconds'
     value: '180'
+  }
+  {
+    name: 'Auth__FirebaseProjectId'
+    value: firebaseProjectId
+  }
+  {
+    name: 'Auth__AllowLegacyDeviceIdFallback'
+    value: allowLegacyDeviceIdFallback ? 'true' : 'false'
+  }
+  {
+    name: 'Auth__LegacyFallbackStartedAtUtc'
+    value: legacyFallbackStartedAtUtc
+  }
+  {
+    name: 'Auth__LegacyFallbackCutoffUtc'
+    value: legacyFallbackCutoffUtc
+  }
+  {
+    name: 'Auth__AuthenticatedPermitLimitPerMinute'
+    value: '${authenticatedPermitLimitPerMinute}'
+  }
+  {
+    name: 'Auth__LegacyDevicePermitLimitPerMinute'
+    value: '${legacyDevicePermitLimitPerMinute}'
+  }
+  {
+    name: 'Auth__LegacyGlobalPermitLimitPerMinute'
+    value: '${legacyGlobalPermitLimitPerMinute}'
+  }
+  {
+    name: 'Auth__PreAuthIpPermitLimitPerMinute'
+    value: '${preAuthIpPermitLimitPerMinute}'
   }
 ]
 

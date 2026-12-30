@@ -9,13 +9,37 @@
       "value": "<REPLACE_WITH_ACA_CONSUMPTION_ENVIRONMENT_RESOURCE_ID>"
     },
     "apiImage": {
-      "value": "<REPLACE_WITH_API_IMAGE_TAG>"
+      "value": "ghcr.io/harshtomar001/pdf-forge-api@sha256:<VERIFIED_BUILD_DIGEST>"
     },
     "gotenbergImage": {
       "value": "gotenberg/gotenberg@sha256:688e1574bc4506aef9d4b9dafbbbbdee33f5e6e8b8684e212559675f67a38467"
     },
     "corsAllowedOrigins": {
       "value": []
+    },
+    "firebaseProjectId": {
+      "value": "pdfstudio-e6658"
+    },
+    "allowLegacyDeviceIdFallback": {
+      "value": false
+    },
+    "legacyFallbackStartedAtUtc": {
+      "value": ""
+    },
+    "legacyFallbackCutoffUtc": {
+      "value": ""
+    },
+    "authenticatedPermitLimitPerMinute": {
+      "value": 5
+    },
+    "legacyDevicePermitLimitPerMinute": {
+      "value": 2
+    },
+    "legacyGlobalPermitLimitPerMinute": {
+      "value": 10
+    },
+    "preAuthIpPermitLimitPerMinute": {
+      "value": 30
     }
   }
 }

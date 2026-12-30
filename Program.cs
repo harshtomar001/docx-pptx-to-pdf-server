@@ -1,10 +1,16 @@
-﻿using System.Threading.RateLimiting;
-using PdfStudioApi.ConversionService;
+﻿using System.Security.Claims;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
-using PdfStudioApi.Validation;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.IdentityModel.Tokens;
 using PdfStudioApi.Configuration;
+using PdfStudioApi.ConversionService;
+using PdfStudioApi.Security;
 using PdfStudioApi.Storage;
+using PdfStudioApi.Validation;
 
 var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
@@ -139,6 +145,102 @@ concurrencyOptions.Validate();
 
 builder.Services.AddSingleton(concurrencyOptions);
 
+builder.Services.TryAddSingleton(TimeProvider.System);
+
+builder.Services.AddSingleton(sp => AuthOptions.Load(sp.GetRequiredService<IConfiguration>()));
+builder.Services.AddSingleton<AuthTelemetry>();
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer();
+
+builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+    .Configure<AuthOptions>((options, authOptions) =>
+    {
+        options.Authority = authOptions.ExpectedIssuer;
+        if (!string.IsNullOrWhiteSpace(authOptions.MetadataAddress))
+        {
+            options.MetadataAddress = authOptions.MetadataAddress;
+        }
+
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = authOptions.ExpectedIssuer,
+            ValidateAudience = true,
+            ValidAudience = authOptions.ExpectedAudience,
+            ValidateLifetime = true,
+            RequireExpirationTime = true,
+            ValidateIssuerSigningKey = true,
+            ValidAlgorithms = new[] { SecurityAlgorithms.RsaSha256 },
+            ClockSkew = TimeSpan.FromMinutes(2)
+        };
+
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = context =>
+            {
+                string? sub = context.Principal?.FindFirst("sub")?.Value
+                              ?? context.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+                if (string.IsNullOrWhiteSpace(sub))
+                {
+                    context.Fail("Missing or empty sub claim.");
+                    return Task.CompletedTask;
+                }
+
+                TimeProvider timeProvider = context.HttpContext.RequestServices
+                    .GetRequiredService<TimeProvider>();
+                long maxAllowedUnix = timeProvider.GetUtcNow().AddMinutes(2).ToUnixTimeSeconds();
+
+                Claim? iatClaim = context.Principal?.FindFirst("iat");
+                if (iatClaim is not null &&
+                    (!long.TryParse(iatClaim.Value, out long iatUnix) || iatUnix > maxAllowedUnix))
+                {
+                    context.Fail("Invalid or future iat claim.");
+                    return Task.CompletedTask;
+                }
+
+                Claim? authTimeClaim = context.Principal?.FindFirst("auth_time");
+                if (authTimeClaim is not null &&
+                    (!long.TryParse(authTimeClaim.Value, out long authTimeUnix) || authTimeUnix > maxAllowedUnix))
+                {
+                    context.Fail("Invalid or future auth_time claim.");
+                    return Task.CompletedTask;
+                }
+
+                context.HttpContext.Items["VerifiedFirebaseUid"] = sub;
+                context.HttpContext.Items["AuthMode"] = AuthTelemetry.ModeFirebaseJwt;
+                return Task.CompletedTask;
+            },
+            OnAuthenticationFailed = context =>
+            {
+                context.HttpContext.Items["JwtAuthFailure"] = "invalid_token";
+                return Task.CompletedTask;
+            }
+        };
+    });
+
+builder.Services.AddAuthorization();
+
+builder.Services.AddSingleton(sp =>
+{
+    var authOptions = sp.GetRequiredService<AuthOptions>();
+    return PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+    {
+        string ipKey = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            $"preauth-ip:{ipKey}",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = authOptions.PreAuthIpPermitLimitPerMinute,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            });
+    });
+});
+
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -150,42 +252,6 @@ builder.Services.AddRateLimiter(options =>
         limiterOptions.QueueLimit = concurrencyOptions.QueueLimit;
         limiterOptions.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
     });
-
-    options.GlobalLimiter =
-        PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
-        {
-            bool isConversionRequest =
-                HttpMethods.IsPost(httpContext.Request.Method) &&
-                (httpContext.Request.Path.Value?.EndsWith(
-                     "/docx-to-pdf",
-                     StringComparison.OrdinalIgnoreCase) == true ||
-                 httpContext.Request.Path.Value?.EndsWith(
-                     "/pptx-to-pdf",
-                     StringComparison.OrdinalIgnoreCase) == true);
-
-            if (!isConversionRequest)
-            {
-                return RateLimitPartition.GetNoLimiter<string>("bypass");
-            }
-
-            string deviceId =
-                httpContext.Request.Headers["X-Device-ID"].ToString();
-
-            string partitionKey =
-                Guid.TryParseExact(deviceId, "D", out Guid parsedId)
-                    ? parsedId.ToString("D")
-                    : "invalid-device-id";
-
-            return RateLimitPartition.GetFixedWindowLimiter(
-                partitionKey,
-                _ => new FixedWindowRateLimiterOptions
-                {
-                    PermitLimit = 5,
-                    Window = TimeSpan.FromMinutes(1),
-                    QueueLimit = 0,
-                    AutoReplenishment = true
-                });
-        });
 
     // Return Retry-After when the rate limit is exceeded.
     options.OnRejected = async (context, cancellationToken) =>
@@ -206,6 +272,106 @@ builder.Services.AddRateLimiter(options =>
         ).ExecuteAsync(context.HttpContext);
     };
 });
+
+builder.Services.AddOptions<RateLimiterOptions>()
+    .Configure<AuthOptions>((options, authOptions) =>
+    {
+        var perPrincipalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+        {
+            bool isConversionRequest =
+                HttpMethods.IsPost(httpContext.Request.Method) &&
+                (httpContext.Request.Path.Value?.EndsWith(
+                     "/docx-to-pdf",
+                     StringComparison.OrdinalIgnoreCase) == true ||
+                 httpContext.Request.Path.Value?.EndsWith(
+                     "/pptx-to-pdf",
+                     StringComparison.OrdinalIgnoreCase) == true);
+
+            if (!isConversionRequest)
+            {
+                return RateLimitPartition.GetNoLimiter<string>("bypass");
+            }
+
+            if (httpContext.Items.TryGetValue("AuthMode", out object? authModeObj) &&
+                authModeObj is string authMode)
+            {
+                if (string.Equals(authMode, AuthTelemetry.ModeFirebaseJwt, StringComparison.Ordinal) &&
+                    httpContext.Items.TryGetValue("VerifiedFirebaseUid", out object? uidObj) &&
+                    uidObj is string verifiedUid &&
+                    !string.IsNullOrWhiteSpace(verifiedUid))
+                {
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        $"uid:{verifiedUid}",
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = authOptions.AuthenticatedPermitLimitPerMinute,
+                            Window = TimeSpan.FromMinutes(1),
+                            QueueLimit = 0,
+                            AutoReplenishment = true
+                        });
+                }
+
+                if (string.Equals(authMode, AuthTelemetry.ModeLegacyDeviceId, StringComparison.Ordinal) &&
+                    httpContext.Items.TryGetValue("LegacyDeviceId", out object? deviceObj) &&
+                    deviceObj is string legacyDeviceId &&
+                    !string.IsNullOrWhiteSpace(legacyDeviceId))
+                {
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        $"legacy-dev:{legacyDeviceId}",
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = authOptions.LegacyDevicePermitLimitPerMinute,
+                            Window = TimeSpan.FromMinutes(1),
+                            QueueLimit = 0,
+                            AutoReplenishment = true
+                        });
+                }
+            }
+
+            return RateLimitPartition.GetFixedWindowLimiter(
+                "unauthenticated-fallback",
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = 1,
+                    Window = TimeSpan.FromMinutes(1),
+                    QueueLimit = 0,
+                    AutoReplenishment = true
+                });
+        });
+
+        var legacyGlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+        {
+            bool isLegacyConversion =
+                HttpMethods.IsPost(httpContext.Request.Method) &&
+                (httpContext.Request.Path.Value?.EndsWith(
+                     "/docx-to-pdf",
+                     StringComparison.OrdinalIgnoreCase) == true ||
+                 httpContext.Request.Path.Value?.EndsWith(
+                     "/pptx-to-pdf",
+                     StringComparison.OrdinalIgnoreCase) == true) &&
+                httpContext.Items.TryGetValue("AuthMode", out object? authModeObj) &&
+                string.Equals(authModeObj as string, AuthTelemetry.ModeLegacyDeviceId, StringComparison.Ordinal);
+
+            if (!isLegacyConversion)
+            {
+                return RateLimitPartition.GetNoLimiter<string>("bypass-legacy-global");
+            }
+
+            return RateLimitPartition.GetFixedWindowLimiter(
+                "legacy-global",
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = authOptions.LegacyGlobalPermitLimitPerMinute,
+                    Window = TimeSpan.FromMinutes(1),
+                    QueueLimit = 0,
+                    AutoReplenishment = true
+                });
+        });
+
+        options.GlobalLimiter = PartitionedRateLimiter.CreateChained(
+            perPrincipalLimiter,
+            legacyGlobalLimiter);
+    });
 
 builder.Services.AddHttpClient<IConversionService, GotenbergConversionService>((sp, client) =>
 {
@@ -244,7 +410,7 @@ builder.Services.AddOptions<Microsoft.AspNetCore.Cors.Infrastructure.CorsOptions
             {
                 policy.WithOrigins(allowedOrigins)
                     .WithMethods("GET", "POST", "OPTIONS")
-                    .WithHeaders("Content-Type", "X-Device-ID");
+                    .WithHeaders("Content-Type", "X-Device-ID", "Authorization");
             }
         });
     });
@@ -380,6 +546,21 @@ app.UseExceptionHandler(exceptionApp =>
     });
 });
 
+// Process Azure Container Apps Envoy forwarded headers early.
+// ForwardLimit = 1 restricts extraction to the rightmost ACA-appended IP,
+// ignoring client-supplied left-hand X-Forwarded-For entries.
+// KnownIPNetworks/KnownProxies are cleared because cae-pdfforge-std (Consumption,
+// vnet: null) routes through dynamic managed Envoy proxies and container port 8080
+// is isolated behind ACA ingress.
+var forwardedHeadersOptions = new ForwardedHeadersOptions
+{
+    ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
+    ForwardLimit = 1
+};
+forwardedHeadersOptions.KnownIPNetworks.Clear();
+forwardedHeadersOptions.KnownProxies.Clear();
+app.UseForwardedHeaders(forwardedHeadersOptions);
+
 if (app.Environment.IsDevelopment())
 {
     app.UseHttpsRedirection();
@@ -389,7 +570,49 @@ app.UseRouting();
 
 app.UseCors("FrontendCors");
 
-// Validate device ID before rate limiting and controller model binding.
+// Secondary pre-authentication IP flood guard for conversion endpoints.
+app.Use(async (context, next) =>
+{
+    string? path = context.Request.Path.Value;
+    bool isConversionRequest =
+        HttpMethods.IsPost(context.Request.Method) &&
+        (path?.EndsWith("/docx-to-pdf", StringComparison.OrdinalIgnoreCase) == true ||
+         path?.EndsWith("/pptx-to-pdf", StringComparison.OrdinalIgnoreCase) == true);
+
+    if (isConversionRequest)
+    {
+        var preAuthIpLimiter = context.RequestServices
+            .GetRequiredService<PartitionedRateLimiter<HttpContext>>();
+        using RateLimitLease lease = await preAuthIpLimiter.AcquireAsync(
+            context,
+            1,
+            context.RequestAborted);
+
+        if (!lease.IsAcquired)
+        {
+            if (lease.TryGetMetadata(MetadataName.RetryAfter, out TimeSpan retryAfter))
+            {
+                context.Response.Headers.RetryAfter =
+                    Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString();
+            }
+
+            await Results.Problem(
+                statusCode: StatusCodes.Status429TooManyRequests,
+                title: "Rate limit exceeded.",
+                detail: "Too many conversion requests. Please try again later."
+            ).ExecuteAsync(context);
+            return;
+        }
+    }
+
+    await next();
+});
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+// Enforce Firebase JWT authentication or bounded legacy X-Device-ID compatibility
+// before rate limiting and controller model binding.
 app.Use(async (context, next) =>
 {
     string? path = context.Request.Path.Value;
@@ -405,18 +628,61 @@ app.Use(async (context, next) =>
 
     if (isConversionRequest)
     {
-        string deviceId =
-            context.Request.Headers["X-Device-ID"].ToString();
+        var telemetry = context.RequestServices.GetRequiredService<AuthTelemetry>();
+        string requestPath = path ?? string.Empty;
+        bool hasAuthorizationHeader = context.Request.Headers.ContainsKey("Authorization");
 
-        if (!Guid.TryParseExact(deviceId, "D", out _))
+        if (hasAuthorizationHeader)
         {
-            await Results.Problem(
-                statusCode: StatusCodes.Status400BadRequest,
-                title: "Invalid device ID.",
-                detail: "A valid X-Device-ID header is required."
-            ).ExecuteAsync(context);
+            if (context.User?.Identity?.IsAuthenticated == true &&
+                context.Items.TryGetValue("VerifiedFirebaseUid", out object? uidObj) &&
+                uidObj is string verifiedUid &&
+                !string.IsNullOrWhiteSpace(verifiedUid))
+            {
+                telemetry.RecordFirebaseJwt(requestPath);
+            }
+            else
+            {
+                telemetry.RecordRejected(requestPath, "invalid_or_malformed_bearer");
+                await Results.Problem(
+                    statusCode: StatusCodes.Status401Unauthorized,
+                    title: "Unauthorized.",
+                    detail: "A valid Firebase bearer token is required."
+                ).ExecuteAsync(context);
+                return;
+            }
+        }
+        else
+        {
+            var currentAuthOptions = context.RequestServices.GetRequiredService<AuthOptions>();
+            var timeProvider = context.RequestServices.GetRequiredService<TimeProvider>();
 
-            return;
+            if (!currentAuthOptions.IsLegacyFallbackActive(timeProvider.GetUtcNow()))
+            {
+                telemetry.RecordRejected(requestPath, "missing_authorization_legacy_disabled");
+                await Results.Problem(
+                    statusCode: StatusCodes.Status401Unauthorized,
+                    title: "Unauthorized.",
+                    detail: "Authentication is required."
+                ).ExecuteAsync(context);
+                return;
+            }
+
+            string deviceId = context.Request.Headers["X-Device-ID"].ToString();
+            if (!Guid.TryParseExact(deviceId, "D", out Guid parsedDeviceId))
+            {
+                telemetry.RecordRejected(requestPath, "invalid_or_missing_legacy_device_id");
+                await Results.Problem(
+                    statusCode: StatusCodes.Status401Unauthorized,
+                    title: "Unauthorized.",
+                    detail: "A valid X-Device-ID header is required during legacy compatibility."
+                ).ExecuteAsync(context);
+                return;
+            }
+
+            context.Items["AuthMode"] = AuthTelemetry.ModeLegacyDeviceId;
+            context.Items["LegacyDeviceId"] = parsedDeviceId.ToString("D");
+            telemetry.RecordLegacyDeviceId(requestPath);
         }
     }
 

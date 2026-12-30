@@ -37,6 +37,10 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
 
                         ["Storage:CleanupEnabled"] = "false",
 
+                        ["Auth:AllowLegacyDeviceIdFallback"] = "true",
+                        ["Auth:LegacyFallbackStartedAtUtc"] = DateTimeOffset.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                        ["Auth:LegacyFallbackCutoffUtc"] = DateTimeOffset.UtcNow.AddDays(14).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+
                         ["Concurrency:PermitLimit"] = "1",
                         ["Concurrency:QueueLimit"] = "2"
                     };
@@ -66,7 +70,7 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
             await _client.SendAsync(request);
 
         Assert.Equal(
-            HttpStatusCode.BadRequest,
+            HttpStatusCode.Unauthorized,
             response.StatusCode);
     }
 
@@ -85,13 +89,13 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
             await _client.SendAsync(request);
 
         Assert.Equal(
-            HttpStatusCode.BadRequest,
+            HttpStatusCode.Unauthorized,
             response.StatusCode);
     }
 
     // ---------------------------------------------------------
-    // TEST 3: DOCX allows five requests per device per minute.
-    // The sixth request must receive HTTP 429.
+    // TEST 3: Legacy DOCX allows two requests per device per minute.
+    // The third request must receive HTTP 429.
     // ---------------------------------------------------------
 
     [Fact]
@@ -99,7 +103,7 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
     {
         string deviceId = Guid.NewGuid().ToString("D");
 
-        for (int i = 1; i <= 5; i++)
+        for (int i = 1; i <= 2; i++)
         {
             using var request = CreateRequest(
                 "/PDFStudio/docx-to-pdf",
@@ -113,21 +117,21 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
                 response.StatusCode);
         }
 
-        using var sixthRequest = CreateRequest(
+        using var thirdRequest = CreateRequest(
             "/PDFStudio/docx-to-pdf",
             deviceId);
 
-        using HttpResponseMessage sixthResponse =
-            await _client.SendAsync(sixthRequest);
+        using HttpResponseMessage thirdResponse =
+            await _client.SendAsync(thirdRequest);
 
         Assert.Equal(
             HttpStatusCode.TooManyRequests,
-            sixthResponse.StatusCode);
+            thirdResponse.StatusCode);
     }
 
     // ---------------------------------------------------------
-    // TEST 4: PPTX allows five requests per device per minute.
-    // The sixth request must receive HTTP 429.
+    // TEST 4: Legacy PPTX allows two requests per device per minute.
+    // The third request must receive HTTP 429.
     // ---------------------------------------------------------
 
     [Fact]
@@ -135,7 +139,7 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
     {
         string deviceId = Guid.NewGuid().ToString("D");
 
-        for (int i = 1; i <= 5; i++)
+        for (int i = 1; i <= 2; i++)
         {
             using var request = CreateRequest(
                 "/PDFStudio/pptx-to-pdf",
@@ -149,16 +153,16 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
                 response.StatusCode);
         }
 
-        using var sixthRequest = CreateRequest(
+        using var thirdRequest = CreateRequest(
             "/PDFStudio/pptx-to-pdf",
             deviceId);
 
-        using HttpResponseMessage sixthResponse =
-            await _client.SendAsync(sixthRequest);
+        using HttpResponseMessage thirdResponse =
+            await _client.SendAsync(thirdRequest);
 
         Assert.Equal(
             HttpStatusCode.TooManyRequests,
-            sixthResponse.StatusCode);
+            thirdResponse.StatusCode);
     }
 
     // ---------------------------------------------------------
@@ -173,7 +177,7 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
         string deviceB = Guid.NewGuid().ToString("D");
 
         // Exhaust Device A's allowance.
-        for (int i = 1; i <= 5; i++)
+        for (int i = 1; i <= 2; i++)
         {
             using var request = CreateRequest(
                 "/PDFStudio/pptx-to-pdf",
@@ -187,7 +191,7 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
                 response.StatusCode);
         }
 
-        // Device A's sixth request must be rejected.
+        // Device A's third request must be rejected.
         using var deviceARequest = CreateRequest(
             "/PDFStudio/pptx-to-pdf",
             deviceA);
@@ -222,7 +226,7 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
     {
         string deviceId = Guid.NewGuid().ToString("D");
 
-        for (int i = 1; i <= 5; i++)
+        for (int i = 1; i <= 2; i++)
         {
             using var request = CreateRequest(
                 "/PDFStudio/pptx-to-pdf",
@@ -236,19 +240,19 @@ public sealed class DeviceRateLimitIntegrationTests : IDisposable
                 response.StatusCode);
         }
 
-        using var sixthRequest = CreateRequest(
+        using var thirdRequest = CreateRequest(
             "/PDFStudio/pptx-to-pdf",
             deviceId);
 
-        using HttpResponseMessage sixthResponse =
-            await _client.SendAsync(sixthRequest);
+        using HttpResponseMessage thirdResponse =
+            await _client.SendAsync(thirdRequest);
 
         Assert.Equal(
             HttpStatusCode.TooManyRequests,
-            sixthResponse.StatusCode);
+            thirdResponse.StatusCode);
 
         Assert.True(
-            sixthResponse.Headers.Contains("Retry-After"),
+            thirdResponse.Headers.Contains("Retry-After"),
             "Expected Retry-After header on rate-limit rejection.");
     }
 
