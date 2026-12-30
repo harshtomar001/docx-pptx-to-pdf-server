@@ -142,10 +142,36 @@ Historical logs (retained 31 days in `law-pdfforge`, capped at `0.1` GB/day) can
 
 #### Rollback
 
-1. Identify a known-good immutable API image (`ghcr.io/harshtomar001/pdf-forge-api:<commit-sha>` or `@sha256:<digest>`).
-2. Because `activeRevisionsMode` is `Single`, re-run `az deployment group create` with the known-good `apiImage` to create a healthy revision and automatically route 100% traffic (`latestRevision: true, weight: 100`) to it.
+Two distinct rollback paths exist depending on ACA revision mode and retention:
+
+1. **Reusing an existing healthy revision (only if retained and traffic-shifting is supported):**
+   - `containerapp.bicep` deploys with `activeRevisionsMode: 'Single'`, which automatically deactivates prior revisions on new deployment. Therefore, live traffic shifting to an older revision is **not** available unless `Multiple` revision mode is enabled and the prior revision is still retained and active. Always verify `activeRevisionsMode` and `az containerapp revision list` before assuming revision-level traffic shifting is possible.
+2. **Re-deploying the known previous immutable API image digest (primary rollback path under `Single` mode):**
+   - Re-run `az deployment group create` with the known-good immutable `apiImage` digest while preserving the pinned Gotenberg sidecar digest.
+   - Historical unauthenticated baseline digests (pre-Firebase):
+     - **API:** `ghcr.io/harshtomar001/pdf-forge-api@sha256:c7d4bc22aa14fae6973b049fefc2a24d7971a5316d520c33cfbd53e680c4c4ae`
+     - **Gotenberg:** `gotenberg/gotenberg@sha256:688e1574bc4506aef9d4b9dafbbbbdee33f5e6e8b8684e212559675f67a38467`
+   - Any rollback involving legacy compatibility must remain bounded by an owner-approved `legacyFallbackCutoffUtc` (never unlimited anonymous access).
 3. Verify `/health` and `/ready` return `HTTP/1.1 200 OK` and confirm `healthState` in `az containerapp revision list`.
 4. **If the very first deployment fails** (no prior working revision exists): diagnose via `--type system` / `--type console` logs and either re-deploy a corrected `apiImage`/parameter in place or delete the `pdfforge-api` Container App (`az containerapp delete`) while keeping `cae-pdfforge` intact.
+
+### Step 7 — Image Build, Provenance & Legacy Migration Configuration
+
+1. **Image Build & Provenance:**
+   - Build the API image exclusively from a recorded commit on the `azure-backend` branch (never `render-backend`).
+   - Publish an immutable image reference to GHCR (`ghcr.io/harshtomar001/pdf-forge-api:<commit-sha>`), record the resulting `@sha256:<digest>`, and verify image-to-commit provenance before deployment.
+   - Distinguish the pre-Firebase live digest (`sha256:c7d4bc22aa14fae6973b049fefc2a24d7971a5316d520c33cfbd53e680c4c4ae`) from the new Firebase-authenticated digest.
+2. **Legacy Migration Configuration (`Auth__*`):**
+   - `allowLegacyDeviceIdFallback` defaults to `false`; `legacyFallbackStartedAtUtc` and `legacyFallbackCutoffUtc` both default to `""` (fail-closed).
+   - Existing Android clients currently send `X-Device-ID` without a Firebase bearer token; strict mode (`false`) will reject those clients with `401` until Android token integration is completed.
+   - Enabling `allowLegacyDeviceIdFallback=true` requires explicit owner approval and both owner-approved ISO-8601 UTC timestamps ending in `Z`: `legacyFallbackStartedAtUtc` and `legacyFallbackCutoffUtc`. The cutoff must be after the start and no more than **30 days** later; **14 days is recommended**. The application fails closed for missing or invalid timestamps, before the start, and at or after the cutoff. Restarting the application does not change either configured timestamp.
+   - Disable legacy compatibility immediately by setting `allowLegacyDeviceIdFallback=false` (or `Auth__AllowLegacyDeviceIdFallback=false`) and applying the configuration through the normal authorized deployment process.
+3. **Post-Deployment Staging Validation Plan (Execute only after authorized deployment):**
+   - **Infrastructure:** New revision `Healthy`, `api` + `gotenberg` running, `GET /health` (`200`), `GET /ready` (`200`), cold-start readiness observed (~34s from `minReplicas: 0`), no OIDC startup errors.
+   - **Firebase Auth:** Missing token fails (`401`) in strict mode; valid Firebase JWT succeeds (`200`); expired/wrong-project/invalid JWT + valid `X-Device-ID` returns `401`; anonymous Firebase token succeeds (`200`).
+   - **Legacy Migration (if enabled):** Valid `X-Device-ID` succeeds (`200`) before cutoff and fails (`401`) at/after cutoff.
+   - **Rate Limits:** `5/min` per UID (`429` + `Retry-After` on 6th), independent UID partitions, `2/min` per legacy device, `10/min` global legacy cap across rotating IDs, global concurrency (`PermitLimit=1, QueueLimit=2`).
+   - **Conversion Regression & Android Compatibility:** Valid small DOCX/PPTX (`200` PDF), invalid DOCX/PPTX (`400`), oversized (`413`), cleanup verified, and existing Android behavior verified under the approved legacy config.
 
 ## 4. Template Parameters
 
@@ -167,6 +193,9 @@ Historical logs (retained 31 days in `law-pdfforge`, capped at `0.1` GB/day) can
 | `apiImage` | *(required)* | Immutable API container image reference. |
 | `gotenbergImage` | `gotenberg/gotenberg@sha256:688e1574...` | Pinned Gotenberg `9.16.0` multi-platform OCI index digest. |
 | `corsAllowedOrigins` | `[]` | Allowed browser CORS origins (`https://...`). |
+| `allowLegacyDeviceIdFallback` | `false` | Fail-closed legacy `X-Device-ID` toggle (requires owner approval). |
+| `legacyFallbackStartedAtUtc` | `""` | Owner-approved ISO-8601 UTC `Z` start timestamp. |
+| `legacyFallbackCutoffUtc` | `""` | Owner-approved ISO-8601 UTC `Z` expiration timestamp, 1–30 days after start. |
 | `registryServer` / `registryUsername` / `registryPassword` | `""` | Optional private registry credentials. |
 
 ## 5. Logging & Cost Controls
